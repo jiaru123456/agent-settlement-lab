@@ -38,7 +38,12 @@ export const pathFor = (b: Batch, action: string) =>
 export type View =
   "reconcile" | "journal" | "tax" | "ops" | "period" | "evaluation";
 export type Mutation =
-  | { action: "submit"; receipt_ids: string[]; invoice_id: string | null }
+  | {
+      action: "submit";
+      revision: number;
+      receipt_ids: string[];
+      invoice_id: string | null;
+    }
   | { action: "review"; revision: number }
   | { action: "reject" | "reverse"; revision: number; reason: string }
   | { action: "import"; csv: string };

@@ -4,7 +4,7 @@
 
 ## 两个项目一起运行
 
-依赖已安装的 Agent Settlement Lab 及原版 Agent Stream Gateway v0.2.1-alpha.2。网关需 Node.js 24.12 或更新的 24.x 版本、pnpm 11。在网关目录运行 `pnpm install --frozen-lockfile --ignore-scripts`，再运行 `pnpm build` 构建追踪控制台。在 Agent Settlement Lab 目录打开两个终端。
+本次联调使用 Agent Settlement Lab v0.3.2 和 Agent Stream Gateway v0.2.1-alpha.3。网关需 Node.js 24.12 或更新的 24.x 版本、pnpm 11。在网关目录运行 `pnpm install --frozen-lockfile --ignore-scripts`，再运行 `pnpm build` 构建追踪控制台。在 Agent Settlement Lab 目录打开两个终端。
 
 ```sh
 # 终端一。最后一个参数指向你本地信任的网关源码根目录。
@@ -18,7 +18,7 @@ RL_AGENT=fixture python3 server.py
 
 浏览器访问 [工作台](http://127.0.0.1:8765/)，并打开 [网关控制台](http://127.0.0.1:8798/)。合成模式专用管理口令为 `local-fixture-inspection-only`，只在本机使用。若端口已占用，在**两个**终端设置相同的 `RL_GATEWAY_PORT` 替代 8797，仅在终端一设置 `RL_GATEWAY_ADMIN_PORT` 替代 8798。结束后用 Ctrl+C 关闭。
 
-`gateway-fixture.mjs` 动态导入首个作品的 `readConfig` 与 `createGateway`，以其原生 `new-api` 路径处理真实 HTTP、鉴权、工具调用和追踪。仅替换网关的上游发送函数。此函数在本机返回确定性的合成工具调用，不会发起外部请求或产生模型费用。管理台会显示 new-api，别名 `agent-settlement-lab-fixture` 表明上游为合成场景。控制台通用模型探测与此专用协议不兼容，请从工作台发起调查。网关的普通 mock 示例无法响应财务工具，公开静态页面也无法充当服务端。
+`gateway-fixture.mjs` 动态导入网关的 `readConfig` 与 `createGateway`，以其原生 `new-api` 路径处理真实 HTTP、鉴权、工具调用和追踪。上游发送函数在本机返回确定性的合成工具调用，不会发起外部请求或产生模型费用。别名 `agent-settlement-lab-fixture` 表明上游为合成场景。此模式下网关禁用通用模型探测，请从工作台发起调查，在控制台核对记录。网关的普通 mock 示例无法响应财务工具，公开静态页面也无法充当服务端。
 
 | 模式 | 启用条件 | 证据路径 |
 | --- | --- | --- |
@@ -54,14 +54,14 @@ RL_AGENT=fixture python3 server.py
 ## 验证与评测
 
 ```sh
-python3 -m unittest tests.test_agent -v
+python3 -m unittest tests.test_agent tests.test_scoring -v
 python3 scripts/eval_agent.py
 python3 scripts/eval_agent.py --fixture
 python3 scripts/check_pair.py
 ```
 
-`check_pair.py` 要求本机免口令演示和合成网关同时启动。它在当前演示账套内留下一条只读调查摘要，核对两端追踪号、状态和每轮工具数，不改动凭证。
+`check_pair.py` 要求本机免口令演示和合成网关同时启动。脚本核对 RL-0531 的截止日、未清金额、单据和工具，与工作台保存的调查摘要比对。返回值必须包含两个不同的非空追踪号，各自对应一条成功的网关记录。第一轮调用两个查询工具，第二轮调用一个整理工具。检查会留下一条调查摘要，不改动凭证。
 
-`eval_agent.py` 评测在临时内存库中运行，默认不调用模型。15 题覆盖跨期、错票、同额更正、免手续费、部分到账、税差和综合报告，含独立的 3 题新商户样本。对照每题预先列出的关键结论和完整证据集合。另核对是否走了指定路径，网关模式要求至少两条追踪记录。降级会计入路径失败。P95 为单次串行问答耗时的最近秩分位数。通过合成评测只证明规则和协议的回归结果，不能估计真实模型准确率。
+`eval_agent.py` 在临时内存库中运行，默认只测规则。15 题覆盖跨期、错票、同额更正、免手续费、部分到账、税差和综合报告，含 3 题独立的新商户样本。每题对照独立标注的截止日、带语境的关键结论、完整证据和只读工具集合。证据和工具不得缺失、多出或重复。执行模式必须符合预期，降级计为路径失败。规则模式追踪列表为空，网关每题须有 2 至 5 个非空追踪号，同一轮评测内不得复用。P95 为单次串行问答耗时的最近秩分位数。合成评测只验证规则和协议，不能估计真实模型准确率。
 
 如已显式配置 live 且接受真实费用，可运行 `python3 scripts/eval_agent.py --live`。15 题最多产生 75 次模型请求。记录模型版本、用量、P95、证据集合匹配数与失败案例。按主题识别错误、证据不足、协议或超时分别复盘，在新题上复测。若需演示降级，关闭网关后再发起一次新的非写操作调查。

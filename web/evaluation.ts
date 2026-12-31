@@ -127,7 +127,12 @@ function exactSet(actual: string[], target: string[]) {
   );
 }
 
-export function grade(s: Sample, source: Config["agent"], a: Answer) {
+export function grade(
+  s: Sample,
+  source: Config["agent"],
+  a: Answer,
+  previousTraces?: ReadonlySet<string>,
+) {
   const target = expected(s, source);
   const facts =
     s.topic === "deny"
@@ -139,7 +144,13 @@ export function grade(s: Sample, source: Config["agent"], a: Answer) {
     target.mode === "fixture"
       ? a.traces.length >= 2 &&
         a.traces.length <= 5 &&
-        a.traces.every(Boolean) &&
+        a.traces.every(
+          (id) =>
+            typeof id === "string" &&
+            id.length > 0 &&
+            id.trim() === id &&
+            !previousTraces?.has(id),
+        ) &&
         new Set(a.traces).size === a.traces.length
       : !a.traces.length;
   const route =

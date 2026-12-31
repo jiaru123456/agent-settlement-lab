@@ -50,8 +50,11 @@ const sections = [
 // Allow sharing a page without putting batch IDs or financial data in URLs.
 const route = (): View =>
   sections.find(([v]) => location.hash === "#" + v)?.[0] ?? "reconcile";
-const storage = () => sessionStorage.getItem("rl_token");
+const offlineBuild = import.meta.env.MODE === "offline";
+const storage = () =>
+  offlineBuild ? null : sessionStorage.getItem("rl_token");
 const clearSession = () => {
+  if (offlineBuild) return;
   sessionStorage.removeItem("rl_token");
   sessionStorage.removeItem("rl_role");
 };
@@ -198,10 +201,12 @@ function App() {
   const [view, setView] = useState<View>(route);
   const [asOf, setAsOf] = useState<string>();
   const [month, setMonth] = useState("");
+  const [taxTarget, setTaxTarget] = useState("");
   useEffect(() => {
     const navigate = () => {
       setAsOf(undefined);
       setView(route());
+      setTaxTarget("");
       setNotice(undefined);
       setPanel(undefined);
       setIssue("");
@@ -247,8 +252,10 @@ function App() {
         username: next,
         password,
       });
-      sessionStorage.setItem("rl_token", result.token);
-      sessionStorage.setItem("rl_role", result.role);
+      if (!offlineBuild) {
+        sessionStorage.setItem("rl_token", result.token);
+        sessionStorage.setItem("rl_role", result.role);
+      }
       setBatches(await request<Batch[]>("/api/batches"));
       setRole(result.role);
     } catch (e) {
@@ -264,7 +271,7 @@ function App() {
     try {
       const config = await request<Config>("/api/config");
       setConfig(config);
-      const restored = sessionStorage.getItem("rl_role");
+      const restored = offlineBuild ? null : sessionStorage.getItem("rl_role");
       if (storage() && (restored === "preparer" || restored === "reviewer")) {
         try {
           const result = await request<Batch[]>("/api/batches");
@@ -393,6 +400,7 @@ function App() {
     setNotice(undefined);
     setAsOf(at);
     if (batch) setId(batch.id);
+    setTaxTarget(view === "tax" ? (batch?.id ?? "") : "");
     setView(view);
     setIssue("");
     window.scrollTo(0, 0);
@@ -539,7 +547,12 @@ function App() {
                 switchAccount={switchAccount}
               />
             ) : (
-              <Journal key={active.id} batch={active} go={go} />
+              <Journal
+                key={active.id}
+                batch={active}
+                go={go}
+                preview={preview}
+              />
             )}
           </>
         )}
@@ -565,7 +578,14 @@ function App() {
             go={go}
           />
         )}
-        {view === "tax" && <Tax batches={batches} go={go} />}
+        {view === "tax" && (
+          <Tax
+            key={taxTarget}
+            initialBatch={taxTarget}
+            batches={batches}
+            go={go}
+          />
+        )}
         {view === "ops" && <Operations key={epoch} config={config} />}
         {!active && view !== "ops" && (
           <div className="card empty">暂无批次，请由制单人导入 CSV</div>
@@ -578,7 +598,7 @@ function App() {
         </button>
         <span>
           {preview
-            ? "离线样例 · 刷新后重置"
+            ? "离线样例 · 刷新重置账套与角色"
             : "仅限合成数据 · 金额单位为人民币元"}
         </span>
       </footer>

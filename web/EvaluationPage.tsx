@@ -98,6 +98,7 @@ export function Evaluation({
     setRunning(true);
     setResults([]);
     const next: Outcome[] = [];
+    const seen = new Set<string>();
     for (const s of samples) {
       if (current.current !== ticket) return;
       const b = batches.find((b) => b.id === s.batch);
@@ -107,7 +108,9 @@ export function Evaluation({
           question: s.question,
           as_of: s.cutoff,
         });
-        next.push({ answer, score: grade(s, source, answer) });
+        const score = grade(s, source, answer, seen);
+        for (const id of answer.traces) seen.add(id);
+        next.push({ answer, score });
       } catch (e) {
         next.push({ error: detail(e) });
       }

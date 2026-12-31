@@ -60,7 +60,7 @@ class PeriodTests(unittest.TestCase):
 
     def test_posting_and_reversal_do_not_move_cash(self):
         original = build_periods(self.seed)
-        ledger.submit(self.db, "RL-0531", ["BK-0531-01", "BK-0601-02"], "FP-531-B", "preparer")
+        ledger.submit(self.db, "RL-0531", ["BK-0531-01", "BK-0601-02"], "FP-531-B", "preparer", 0)
         ledger.review(self.db, "RL-0531", "reviewer")
         self.assertEqual(build_periods(ledger.list_batches(self.db)), original)
         ledger.reverse(self.db, "RL-0531", "reviewer", "核查")

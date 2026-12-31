@@ -43,6 +43,7 @@ DocId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")]
 
 
 class Evidence(Payload):
+    revision: int = Field(ge=0, le=2**31-2)
     receipt_ids: list[DocId] = Field(min_length=1, max_length=100)
     invoice_id: DocId | None
 
@@ -236,7 +237,7 @@ def create_app(settings=None):
     @app.post("/api/batches/{batch_id}/submit")
     def submit(batch_id: DocId, body: Evidence, actor=require("preparer")):
         with connection() as db:
-            ledger.submit(db, batch_id, body.receipt_ids, body.invoice_id, actor)
+            ledger.submit(db, batch_id, body.receipt_ids, body.invoice_id, actor, body.revision)
         return snapshot()
 
     @app.post("/api/batches/{batch_id}/review")

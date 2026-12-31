@@ -38,7 +38,7 @@ type Props = {
   submit: (m: Mutation) => void;
   issue: string;
   clear: () => void;
-  go: (v: View) => void;
+  go: (v: View, batch?: Batch) => void;
   switchAccount: () => void;
 };
 type Action = "submit" | "review" | "reverse" | "reject";
@@ -274,6 +274,7 @@ export function Workbench({
     if (dialog === "submit")
       submit({
         action: dialog,
+        revision: b.revision,
         receipt_ids: selected.map((r) => r.id),
         invoice_id: bill?.id ?? null,
       });
@@ -467,7 +468,7 @@ export function Workbench({
             </div>
           )}
           {isLatest && b.tax_diff !== 0 && (
-            <button className="tax-link" onClick={() => go("tax")}>
+            <button className="tax-link" onClick={() => go("tax", b)}>
               <AlertCircle size={15} />
               票税差额 {money(b.tax_diff)}，查看核对表 <ArrowRight size={14} />
             </button>

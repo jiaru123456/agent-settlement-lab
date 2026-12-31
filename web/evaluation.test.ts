@@ -54,6 +54,12 @@ test("Fixture requires distinct traces and exact tools, never counts fallback as
   assert.equal(check({ mode: "fallback" }), false);
   assert.equal(check({ tools: ["get_bill"] }), false);
   assert.equal(check({ traces: ["first", "first"] }), false);
+  assert.equal(check({ traces: ["first", "   "] }), false);
+  assert.equal(check({ traces: ["first", " second"] }), false);
+  assert.equal(
+    grade(samples[0], "fixture", a, new Set(["second"])).route,
+    false,
+  );
   assert.equal(check({ traces: [] }), false);
 });
 test("Refusal requires the precise refusal and no tools, evidence or gateway calls", () => {

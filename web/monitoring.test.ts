@@ -2,16 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Investigation, Metrics } from "./types.ts";
 
-test("Replay counters exclude polling and failed actions; no service readings are invented", async (t) => {
-  const storage = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
-  Object.defineProperty(globalThis, "sessionStorage", {
-    configurable: true,
-    value: { getItem: () => null },
-  });
-  t.after(() => {
-    if (storage) Object.defineProperty(globalThis, "sessionStorage", storage);
-    else Reflect.deleteProperty(globalThis, "sessionStorage");
-  });
+test("Replay counters exclude polling and failed actions; no service readings are invented", async () => {
   const { request } = await import("./offline.ts");
   const metrics = () => request<Metrics>("/api/metrics");
   const runs = () => request<Investigation[]>("/api/investigations");

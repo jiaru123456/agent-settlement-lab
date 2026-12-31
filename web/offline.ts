@@ -24,8 +24,8 @@ const runs: Investigation[] = [];
 // Count completed business actions only, not page loads, polling, or logins.
 let operations = 0;
 let replays = 0;
-let actor: Role =
-  sessionStorage.getItem("rl_role") === "reviewer" ? "reviewer" : "preparer";
+// The book, its role and its counters share one lifetime.
+let actor: Role = "preparer";
 const clean = (text: string) =>
   text
     .replace(/^\uFEFF/, "")
@@ -119,7 +119,29 @@ function simulate(path: string, p: Payload): unknown {
     if (runs.length > 50) runs.pop();
     return answer;
   }
-  if (op === "submit" && actor === "preparer" && b.status === "draft") {
+  if (op === "submit" && actor === "preparer") {
+    const draft = b.status === "draft";
+    if (p.revision !== (draft ? b.revision : b.revision - 1)) {
+      throw new Error("草稿版本已过期，请刷新核对");
+    }
+    if (!draft) {
+      if (
+        (b.status === "submitted" || b.status === "posted") &&
+        p.invoice_id === b.selected_invoice &&
+        p.receipt_ids.length === b.selected_receipts.length &&
+        b.selected_receipts.every((id) => p.receipt_ids.includes(id))
+      ) {
+        b.audit.push({
+          actor,
+          at_utc,
+          outcome: "duplicate",
+          reason: "重复提交",
+        });
+        operations++;
+        return book;
+      }
+      throw new Error("当前批次不可更换证据");
+    }
     const receipts = b.receipts.filter((r) => r.eligible).map((r) => r.id);
     const invoice = b.invoices.find((i) => i.eligible)?.id ?? null;
     if (

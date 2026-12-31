@@ -146,6 +146,15 @@ def _load(db, groups, actor):
         if not existing and not any(kind == "batch" for kind, _ in docs):
             raise Rejected("新批次缺少批次行")
         inserted = []
+        if existing and existing["status"] == "draft":
+            # A single supplement may contain B replacing A and C replacing B,
+            # in either order. Retire existing predecessors before inserting
+            # the final active invoice. _batch validates the entire chain below
+            # while the import transaction can still roll everything back.
+            db.executemany("""UPDATE invoices SET status='replaced'
+                              WHERE batch=? AND id=? AND status='active'""",
+                           ((batch, row["replaces"]) for kind, row in docs
+                            if kind == "invoice" and row["replaces"]))
         # Column names and table names come only from the parser's closed schema.
         for kind, row in sorted(docs, key=lambda item: item[0] != "batch"):
             table = {"batch": "batches", "invoice": "invoices", "receipt": "receipts"}[kind]
@@ -164,12 +173,6 @@ def _load(db, groups, actor):
                 raise Rejected("编号已被其他单据使用")
             if existing and existing["status"] != "draft":
                 raise Rejected("只能为草稿补充证据")
-            if kind == "invoice" and existing and row["status"] == "active" and row["replaces"]:
-                # Support a later correction file. Mark the predecessor in the same
-                # transaction. Invalid dates, broken chains or a later rejected row
-                # roll back the status change along with the replacement.
-                db.execute("""UPDATE invoices SET status='replaced' WHERE batch=?
-                              AND id=? AND status='active'""", (batch, row["replaces"]))
             if kind == "receipt":
                 db.execute("INSERT OR IGNORE INTO periods(month) VALUES (?)", (row["booked_on"][:7],))
             columns = ",".join(row)
@@ -343,8 +346,13 @@ def _change(db, batch, actor, role, action, revision=None):
         raise
 
 
-def submit(db, batch_id, receipt_ids, invoice_id, actor):
+def submit(db, batch_id, receipt_ids, invoice_id, actor, revision):
     def prepare(b):
+        # An accepted submission increments the draft revision. Only retries
+        # of that exact submission can use its former revision until rejection.
+        expected = b["revision"] if b["status"] == "draft" else b["revision"] - 1
+        if type(revision) is not int or revision != expected:
+            raise Rejected("草稿版本已过期，请刷新核对")
         if b["status"] != "draft":
             if (b["status"] != "reversed" and isinstance(receipt_ids, list)
                     and all(isinstance(x, str) for x in receipt_ids)

@@ -74,7 +74,7 @@ async function fixture(url, { body }) {
   });
 }
 
-const app = createGateway(cfg, fixture);
+const app = createGateway(cfg, fixture, "agent-settlement-lab");
 try {
   await app.gateway.listen({ port: cfg.port, host: "127.0.0.1" });
   await app.admin.listen({ port: cfg.adminPort, host: "127.0.0.1" });

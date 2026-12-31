@@ -215,11 +215,34 @@ async function run() {
       assert.equal(await page.locator(".dates .chosen").innerText(), "06 / 01");
       // A later import must not change the selected reporting month after top-up.
       await click("导入 CSV");
-      await page
-        .locator("input[type=file]")
-        .setInputFiles("samples/import.csv");
+      const fileInput = page.locator("input[type=file]");
+      if (live) {
+        // The second tax discrepancy must be selected by the source link.
+        const sample = fs.readFileSync("samples/import.csv", "utf8");
+        await fileInput.setInputFiles({
+          name: "two-differences.csv",
+          mimeType: "text/csv",
+          buffer: Buffer.from(sample.replace(",50,283,", ",50,200,")),
+        });
+      } else await fileInput.setInputFiles("samples/import.csv");
       await click("校验并导入");
       await page.getByText("RL-0801", { exact: true }).first().waitFor();
+      if (live) {
+        await page.getByRole("button", { name: /票税差额.*0\.83/ }).click();
+        assert.equal(await page.getByLabel("核查批次").inputValue(), "RL-0801");
+        await click("带入差额");
+        assert.equal(
+          await page.getByLabel("调整金额（元）").inputValue(),
+          "0.83",
+        );
+        await page.getByLabel("核查说明").fill("复核双批次样例");
+        const file = await exportText(
+          "导出待复核底稿",
+          /RL-0801-票税待复核底稿\.csv$/,
+        );
+        assert.match(file, /FP-801-A/);
+        assert.doesNotMatch(file, /RL-0604/);
+      }
       await click("月结报表");
       await page.getByLabel("报表月份").selectOption({ label: "2026-06" });
       await click("补收样例");
@@ -371,6 +394,21 @@ async function run() {
       await page.locator("textarea").fill("示例退回");
       await click("退回修改");
       await page.locator(".pagebar .pill.draft").waitFor();
+      await page.locator("button.switch").click();
+      await click("提交复核");
+      await click("确认提交");
+      await page.locator(".pagebar .pill.submitted").waitFor();
+      await page.locator("button.switch").click();
+      await page.locator('button.switch[title="切换为制单人"]').waitFor();
+      await page.reload();
+      if (live) {
+        await page.locator('button.switch[title="切换为制单人"]').waitFor();
+      } else {
+        await page.locator('button.switch[title="切换为复核人"]').waitFor();
+        await click("月结报表");
+        await closing.getByText("¥5,000.00").waitFor();
+        await page.getByRole("button", { name: "补收样例" }).waitFor();
+      }
       assert.deepEqual(errors, []);
       console.log(live ? "Local E2E passed" : "Offline E2E passed");
       await ctx.close();
