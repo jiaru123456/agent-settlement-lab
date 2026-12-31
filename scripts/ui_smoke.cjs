@@ -86,6 +86,95 @@ async function run() {
       await page.setViewportSize({ width: 390, height: 844 });
       if (live) await snap("mobile");
       await page.setViewportSize({ width: 1280, height: 840 });
+      async function exportText(action, filename) {
+        const download = page.waitForEvent("download");
+        await click(action);
+        const file = await download;
+        assert.match(file.suggestedFilename(), filename);
+        return fs.readFileSync(await file.path(), "utf8");
+      }
+      async function responsive(name) {
+        if (live) await snap(name);
+        await page.setViewportSize({ width: 390, height: 844 });
+        await snap((live ? "" : "offline-") + name + "-mobile");
+        await page.setViewportSize({ width: 1280, height: 840 });
+      }
+      const closing = page.getByTestId("closing");
+      await click("月结报表");
+      await closing.getByText("¥5,000.00").waitFor();
+      await responsive("month");
+      await click("上个月");
+      assert.equal(await closing.textContent(), "¥1,260.00");
+      await click("下个月");
+      await click("筛选渠道 A");
+      await click("上期结转");
+      const month = await exportText("导出月报", /收款核对.csv$/);
+      assert.match(month, /BK-0601-02/);
+      assert.doesNotMatch(month, /BK-0601-01|RL-0604/);
+      await click("生成月结简报");
+      const brief = await exportText("下载简报", /月结简报.txt$/);
+      assert.match(brief, /以前月份的回款 1,260.00/);
+      assert.match(brief, /RL-0604 待收 5,000.00/);
+      await click("关闭");
+      await click("RL-0531");
+      assert.equal(await page.locator(".dates .chosen").innerText(), "06 / 01");
+      // A later import must not change the selected reporting month after top-up.
+      await click("导入 CSV");
+      await page
+        .locator("input[type=file]")
+        .setInputFiles("samples/import.csv");
+      await click("校验并导入");
+      await page.getByText("RL-0801", { exact: true }).first().waitFor();
+      await click("月结报表");
+      await page.getByLabel("报表月份").selectOption({ label: "2026-06" });
+      await click("补收样例");
+      await click("确认补收");
+      await closing.getByText("¥0.00").waitFor();
+      assert.equal(await page.getByLabel("报表月份").inputValue(), "1");
+      await click("上个月");
+      assert.equal(await closing.textContent(), "¥1,260.00");
+      await click("票税核对");
+      await click("带入差额");
+      assert.equal(
+        await page.getByLabel("调整金额（元）").inputValue(),
+        "2.14",
+      );
+      await page.getByLabel("核查说明").fill("核对当前票面后试算");
+      const worksheet = await exportText(
+        "导出待复核底稿",
+        /票税待复核底稿.csv$/,
+      );
+      assert.match(worksheet, /214,214,2264,0,/);
+      await responsive("tax-trial");
+      await page.getByLabel("核查批次").selectOption("RL-0531");
+      await page
+        .locator(".tax-evidence")
+        .getByText(/更正 FP-531-A/)
+        .waitFor();
+      await click("Agent 评测");
+      await click("运行全部");
+      await page
+        .locator('.evaluation [role="status"]')
+        .getByText("8 / 8 通过")
+        .waitFor({ timeout: 20000 });
+      await page.getByRole("button", { name: /跨月与商户隔离/ }).click();
+      const results = await exportText("导出结果", /评测.csv$/);
+      assert.match(results, /BK-0601-02/);
+      assert.match(results, /拒绝代替复核/);
+      await responsive("evaluation");
+      await click("模拟引用错单");
+      await page.getByText("7 / 8 通过").waitFor();
+      assert.equal(
+        await page.getByRole("button", { name: "导出结果" }).isDisabled(),
+        true,
+      );
+      await click("还原评测结果");
+      await page.getByText("8 / 8 通过").waitFor();
+      await click("查看原批次");
+      assert.equal(await page.locator(".dates .chosen").innerText(), "06 / 01");
+      await click("月结报表");
+      await click("RL-0531");
+      assert.equal(await page.locator(".dates .chosen").innerText(), "05 / 31");
       await click("费率规则");
       const bps = page.getByLabel("试算费率（基点）");
       await bps.fill("0");
@@ -117,6 +206,8 @@ async function run() {
       if (live) await snap("cleared");
       await click("提交复核");
       await click("确认提交");
+      await page.locator(".pagebar .pill.submitted").waitFor();
+      assert.equal(await page.locator(".dates .chosen").innerText(), "06 / 01");
       await page
         .locator("main")
         .getByRole("button", { name: "切换为复核人" })
@@ -144,12 +235,8 @@ async function run() {
       await click("冲正凭证");
       await page.locator(".pagebar .pill.reversed").waitFor();
       await page.locator("button.switch").click();
-      await click("导入 CSV");
-      await page
-        .locator("input[type=file]")
-        .setInputFiles("samples/import.csv");
-      await click("校验并导入");
-      await page.getByText("RL-0801", { exact: true }).first().waitFor();
+      await click("对账工作台");
+      await page.getByRole("button", { name: "导入 CSV" }).waitFor();
       await page.getByLabel("切换结算批次").selectOption("RL-0603");
       await click("提交复核");
       await click("确认提交");

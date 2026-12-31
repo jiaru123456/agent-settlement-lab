@@ -1,4 +1,8 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
+import { TaxReview } from "./taxReview";
+import { daysFor } from "./reconciliation";
+import { evidenceIssue } from "./tax";
+import "./tax.css";
 import {
   ArrowLeft,
   Download,
@@ -30,7 +34,7 @@ const events: Record<string, string> = {
   duplicate: "重复提交",
   rejected: "规则拦截",
 };
-type Go = (v: View, b?: Batch) => void;
+type Go = (v: View, b?: Batch, day?: string) => void;
 const time = (stamp: string) => stamp.slice(0, 19).replace("T", " ");
 
 export function Journal({ batch: b, go }: { batch: Batch; go: Go }) {
@@ -157,7 +161,15 @@ export function Journal({ batch: b, go }: { batch: Batch; go: Go }) {
 
 export function Tax({ batches, go }: { batches: Batch[]; go: Go }) {
   const [diff, setDiff] = useState(false);
+  const openBatch = (batch: Batch) =>
+    go("reconcile", batch, daysFor(batch).at(-1));
+  const [selected, setSelected] = useState("");
+  const selector = useRef<HTMLSelectElement>(null);
   const rows = diff ? batches.filter((b) => b.tax_diff !== 0) : batches;
+  const active =
+    rows.find((b) => b.id === selected) ??
+    rows.find((b) => b.tax_diff || evidenceIssue(b)) ??
+    rows[0];
   const taxTotal = batches.reduce((total, b) => total + b.invoice_tax, 0);
   const declared = batches.reduce((total, b) => total + b.declared_tax, 0);
   function save() {
@@ -198,14 +210,48 @@ export function Tax({ batches, go }: { batches: Batch[]; go: Go }) {
           模拟申报税额<b>{money(declared)}</b>
         </div>
         <div>
-          需核对批次
+          待核批次
           <b className="amber">
-            {batches.filter((b) => b.tax_diff !== 0).length}
+            {batches.filter((b) => b.tax_diff !== 0 || evidenceIssue(b)).length}
           </b>
         </div>
       </div>
+      {active && (
+        <section className="card">
+          <div className="heading row tax-toolbar">
+            <h2>申报前核查</h2>
+            <select
+              aria-label="核查批次"
+              ref={selector}
+              value={active.id}
+              onChange={(e) => setSelected(e.target.value)}
+            >
+              {rows.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.id} · {b.merchant}
+                  {b.tax_diff
+                    ? " · 有差异"
+                    : evidenceIssue(b)
+                      ? " · 待核票"
+                      : ""}
+                </option>
+              ))}
+            </select>
+          </div>
+          <TaxReview
+            key={JSON.stringify([
+              active.id,
+              active.revision,
+              active.invoices,
+              active.declared_tax,
+            ])}
+            batch={active}
+            open={() => openBatch(active)}
+          />
+        </section>
+      )}
       <section className="card">
-        <div className="heading row">
+        <div className="heading row tax-toolbar">
           <h2>票税差异明细</h2>
           <div className="buttons">
             <label className="filter">
@@ -234,13 +280,17 @@ export function Tax({ batches, go }: { batches: Batch[]; go: Go }) {
                 <th>票面税额</th>
                 <th>申报样例</th>
                 <th>差异</th>
+                <th>底稿</th>
               </tr>
             </thead>
             <tbody>
               {rows.map((b) => (
-                <tr key={b.id}>
+                <tr
+                  key={b.id}
+                  className={b.id === active?.id ? "tax-current" : ""}
+                >
                   <td>
-                    <button className="link" onClick={() => go("reconcile", b)}>
+                    <button className="link" onClick={() => openBatch(b)}>
                       {b.id}
                       <ArrowUpRight size={14} />
                     </button>
@@ -261,6 +311,19 @@ export function Tax({ batches, go }: { batches: Batch[]; go: Go }) {
                   <td className={b.tax_diff ? "amber" : "green"}>
                     {money(b.tax_diff)}
                   </td>
+                  <td>
+                    <button
+                      className="link tax-open"
+                      aria-label={"核查 " + b.id}
+                      onClick={() => {
+                        setSelected(b.id);
+                        selector.current?.focus({ preventScroll: true });
+                        selector.current?.scrollIntoView({ block: "center" });
+                      }}
+                    >
+                      {evidenceIssue(b) ? "待核票" : "核查"}
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -268,7 +331,7 @@ export function Tax({ batches, go }: { batches: Batch[]; go: Go }) {
         </div>
         {!rows.length && <div className="empty">无差异记录</div>}
         <p className="line-note">
-          统计当前未作废且未被替换的发票，含待核票据和未入账批次。差异等于当前发票税额减模拟申报税额，仅用于核对。
+          顶部汇总全部批次，含未入账批次。待核批次含税额差异或票据异常。仅差异筛选和明细导出均按原始税额核对。
         </p>
       </section>
     </div>

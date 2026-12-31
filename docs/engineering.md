@@ -28,6 +28,7 @@ API 使用 JSON 和 Bearer 会话。机器可读请求结构由本机 `/openapi.
 | --- | --- | --- |
 | GET /api/config · POST /api/login | 公开 | 演示与助手类型、换取会话 |
 | GET /api/batches | 已登录 | 账套内所有批次及单据、凭证，每批最近 100 条审计 |
+| GET /api/periods | 已登录 | [收款月报](period.md)，按单据日期汇总期初、应收、到账与期末，返回各批次回单号 |
 | POST /api/import | 制单人 | 校验 CSV，整份提交或整份回滚 |
 | POST /api/batches/{id}/submit | 制单人 | 提交回单 ID 列表与当前票号，服务端冻结证据 |
 | POST /api/batches/{id}/review | 复核人 | 重算并核对冻结证据、期间、修订号，生成凭证 |

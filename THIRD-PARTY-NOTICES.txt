@@ -1,4 +1,4 @@
-Agent Settlement Lab v0.2 · Third-party notices for bundled web assets
+Agent Settlement Lab v0.3.0 · Third-party notices for bundled web assets
 
 react 19.3.1
 

@@ -6,7 +6,8 @@ root = Path(__file__).resolve().parents[1]
 modules = root / "web/node_modules"
 paths = [modules / name for name in ["react", "react-dom", "lucide-react"]]
 paths.append((modules/"react-dom").resolve().parent / "scheduler")
-parts = ["Agent Settlement Lab v0.2 · Third-party notices for bundled web assets"]
+version = json.loads((root/"web/package.json").read_text())["version"]
+parts = [f"Agent Settlement Lab v{version} · Third-party notices for bundled web assets"]
 for path in paths:
     package = json.loads((path/"package.json").read_text())
     parts.extend([f'{package["name"]} {package["version"]}', (path/"LICENSE").read_text().strip()])

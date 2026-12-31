@@ -1,10 +1,29 @@
 # 出行结算实验室 · Agent Settlement Lab
 
-出行收款的结算工作台。用一笔跨月的合成账单，演示从核对回单、票税检查、只读调查，到双人复核、生成凭证、冲正和追踪故障的过程。项目不接触真实财务系统，不发起转账、抵扣或报税。
+[打开工作台](https://jiaru123456.github.io/agent-settlement-lab/) · [月结报表](https://jiaru123456.github.io/agent-settlement-lab/#period) · [票税核对](https://jiaru123456.github.io/agent-settlement-lab/#tax) · [Agent 评测](https://jiaru123456.github.io/agent-settlement-lab/#evaluation) · [配套网关](https://github.com/jiaru123456/agent-stream-gateway)
+
+**两张银行回单都是 1,260 元，引用错了商户，调查结论还能通过吗？** 在这里，金额正确只满足一项要求。系统还会检查回单归属、证据截止日和工具调用，账务变更另需制单与复核。
+
+这是一个使用合成账单的全栈项目。React 和 TypeScript 实现交互，FastAPI 提供鉴权、调查和结算接口，SQLite 保存本机账套，可按需向 PostgreSQL 同步报表数据。公开演示使用浏览器内的合成快照，不连接真实模型、银行或税务系统。
+
+## 三步体验
+
+1. **核对跨月收款**　进入[月结报表](https://jiaru123456.github.io/agent-settlement-lab/#period)，切到 5 月查看未清 1,260 元。回到 6 月，选择“上期结转”，点批次核验实际回单。再回月报用“补收样例”给 RL-0604 补录 5,000 元，6 月未清归零，5 月期末保持不变。支持按渠道生成简报和导出当期明细。
+2. **准备人工复核**　打开“票税核对”。即使回款已经结清，RL-0604 仍有 2.14 元票税差异。点“带入差额”，填写核查说明，导出含票号、原值、模拟调整和剩余差异的底稿。只做试算，原账套不变。
+3. **验证调查质量**　进入“Agent 评测”，运行 8 道样例。点“模拟引用错单”，观察同金额的错单如何使证据项失败，再还原结果。只有原始结果可导出。[查看评测口径](docs/evaluation.md)
+
+![月结报表与回款渠道](docs/month.png)
+
+<details>
+<summary>展开查看对账工作台和本机网关联调评测</summary>
 
 ![出行结算实验室本机工作台](docs/workbench.png)
 
-## 先体验一次
+![合成网关的事实、引用和执行路径对照](docs/evaluation.png)
+
+</details>
+
+## 运行方式与样例
 
 - **离线版**　下载并用浏览器打开 [独立演示文件](docs/index.html)。单文件只播放合成快照，支持操作演练和两份指定 CSV。刷新会重置，不能用它验证数据库和网关。
 - **本机版**　运行 Python 服务，打开 [工作台](http://127.0.0.1:8765/)。审批、记账、导入和审计使用真实的本地 SQLite 文件，无需云服务器。默认使用本地规则。
@@ -49,6 +68,8 @@ flowchart LR
   UI[React 19 · TypeScript · Vite] --> API[FastAPI / 会话 / 请求追踪]
   API --> Engine[制单、复核与记账]
   Engine --> DB[(SQLite WAL)]
+  API --> Month[按单据日期归集月报]
+  Month --> DB
   API --> Agent[只读调查]
   Agent -->|工具规划| GW[Agent Stream Gateway]
   GW --> Sim[合成上游]
@@ -60,6 +81,7 @@ flowchart LR
 - [账务引擎](lab/ledger.py) 用整数分和基点计算金额。复核时重新校验证据、费率和账期。审批、凭证、分录、审计同事务提交。
 - [服务端](server.py) 路由按身份授权，限制 JSON 大小与字段，拒绝重复字段、跨站来源和非本机 Host。演示账套为单账套，两个角色均可查看账套内各批次。
 - [调查助手](agent.py) 仅能调用查账、查回单、查票和整理结果四类工具。金额与证据由服务端生成。模型输出不进入记账事务。
+- [月报服务](docs/period.md) 使用一份账套快照按月结转未清，按回单日归集到账。页面验证明细和单据是否一致，若发生并发导入造成两次查询结果不一致，会提示刷新。
 - [数据导入及验收](docs/engineering.md) · [报表同步](docs/projection.md) · [故障排查与部署](docs/operations.md) · [前端依赖声明](THIRD-PARTY-NOTICES.txt)
 
 ## 数据与使用范围

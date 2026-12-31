@@ -1301,3 +1301,41 @@ textarea {
     min-width: 0;
   }
 }
+
+/* Six destinations stay in view, including keyboard and narrow mobile layouts. */
+@media (min-width: 921px) {
+  .top {
+    gap: clamp(14px, 2.5vw, 42px);
+  }
+  nav {
+    gap: clamp(5px, 1.1vw, 16px);
+  }
+}
+@media (min-width: 921px) and (max-width: 1140px) {
+  .brand-en,
+  nav svg {
+    display: none;
+  }
+  nav button {
+    font-size: 13px;
+  }
+}
+@media (max-width: 620px) {
+  nav {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    height: auto;
+    padding: 7px 0 8px;
+    gap: 2px 5px;
+  }
+  nav button {
+    min-height: 34px;
+    border-radius: 7px;
+  }
+  nav button.active {
+    background: var(--mint);
+  }
+  nav button.active:after {
+    display: none;
+  }
+}

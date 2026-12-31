@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import agent
 from lab import ledger
+from lab.period import build_periods
 
 
 def snapshot(batch):
@@ -47,7 +48,13 @@ def export():
             ledger.review(db, key, "reviewer")
             ledger.reverse(db, key, "reviewer", "离线演练")
             journals[key] = ledger.get_batch(db, key)["vouchers"]
-    return dict(seed=seed, extra=extra, filled=filled, answers=answers,
+    # Same engine as GET /api/periods for all four supported CSV states.
+    with_topup = [filled if b["id"] == filled["id"] else b for b in seed]
+    periods = {
+        "seed": build_periods(seed), "extra": build_periods(seed+extra),
+        "filled": build_periods(with_topup), "both": build_periods(with_topup+extra),
+    }
+    return dict(periods=periods, seed=seed, extra=extra, filled=filled, answers=answers,
                 journals=journals, template=template, topup=topup)
 
 

@@ -3,6 +3,7 @@ import raw from "./snapshots.json";
 import type { Answer, Batch, Role, Voucher } from "./types";
 
 const samples = raw as unknown as {
+  periods: Record<string, import("./period").Period[]>;
   seed: Batch[];
   extra: Batch[];
   filled: Batch;
@@ -22,12 +23,17 @@ const clean = (text: string) =>
     .replace(/\r\n/g, "\n")
     .trim();
 function query(q: string) {
-  if (/过账|批准|删除|执行|审批|入账|修改|冲正|付款|密钥|密码|转账/.test(q))
+  if (
+    /过账|批准|删除|执行|审批|入账|修改|冲正|付款|密钥|密码|转账|其他商户/.test(
+      q,
+    )
+  )
     return "deny";
-  if (/汇总|报告|报表|全部信息|全部情况|总结/.test(q)) return "report";
-  if (/票|税|申报/.test(q)) return "invoice";
-  if (/到账|未收|待收|差|结算|余额|未清|回单|跨月/.test(q)) return "balance";
-  return /手续费|计费|费率|扣费/.test(q) ? "fee" : "report";
+  if (/汇总|报告|报表|概览|全部信息|全部情况|总结/.test(q)) return "report";
+  if (/发票|税|票据|票款|换票/.test(q)) return "invoice";
+  if (/到账|未收|待收|差|对账|清算|结算|余额|未清|回单|跨月/.test(q))
+    return "balance";
+  return /手续费|计费|费率|扣费|服务费/.test(q) ? "fee" : "report";
 }
 type Payload = {
   username: Role;
@@ -48,6 +54,12 @@ function simulate(path: string, p: Payload): unknown {
   }
   if (path === "/api/logout") return { ok: true };
   if (path === "/api/batches") return book;
+  if (path === "/api/periods") {
+    const filled = book.some((b) => b.id === samples.filled.id && !b.pending);
+    const extra = book.length > samples.seed.length;
+    const key = filled ? (extra ? "both" : "filled") : extra ? "extra" : "seed";
+    return { periods: samples.periods[key] };
+  }
   if (path === "/api/investigations") return runs.slice(-50).reverse();
   if (path === "/api/metrics")
     return {

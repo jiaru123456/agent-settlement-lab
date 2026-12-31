@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 import agent
 from lab import ledger
+from lab.period import build_periods
 from runtime import ROOT, Runtime, Settings
 
 log = logging.getLogger("uvicorn.error")
@@ -117,7 +118,7 @@ def create_app(settings=None):
         raise ValueError("开启真实模型前须启用独立口令")
     init_database(settings)
     state = Runtime(settings)
-    app = FastAPI(title="出行结算实验室 · Agent Settlement Lab", version="0.2", docs_url=None, redoc_url=None)
+    app = FastAPI(title="出行结算实验室 · Agent Settlement Lab", version="0.3", docs_url=None, redoc_url=None)
 
     @contextmanager
     def connection(snapshot=False):
@@ -213,6 +214,10 @@ def create_app(settings=None):
     @app.get("/api/batches")
     def batches(actor=Depends(user)):
         return snapshot()
+
+    @app.get("/api/periods")
+    def periods(actor=Depends(user)):
+        return {"periods": build_periods(snapshot())}
 
     @app.get("/api/template")
     def template(actor=Depends(user)):

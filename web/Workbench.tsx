@@ -30,6 +30,7 @@ import {
 
 type Props = {
   batch: Batch;
+  initialDay?: string;
   role: Role;
   config: Config;
   busy: boolean;
@@ -212,6 +213,7 @@ function Summary({
 
 export function Workbench({
   batch: b,
+  initialDay,
   role,
   config,
   submit,
@@ -224,7 +226,13 @@ export function Workbench({
   const days = daysFor(b),
     latest = days.at(-1)!;
   const draft = b.status === "draft";
-  const [day, changeDay] = useState(draft ? b.date : latest);
+  const [day, changeDay] = useState(
+    initialDay && days.includes(initialDay)
+      ? initialDay
+      : draft
+        ? b.date
+        : latest,
+  );
   const [receiptIds, setReceiptIds] = useState(
     draft
       ? b.receipts.filter((r) => r.eligible).map((r) => r.id)

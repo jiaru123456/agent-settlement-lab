@@ -35,7 +35,7 @@ export const detail = (e: unknown) =>
   e instanceof Error ? e.message : "操作未完成，请刷新重试";
 export const pathFor = (b: Batch, action: string) =>
   "/api/batches/" + encodeURIComponent(b.id) + "/" + action;
-export type View = "reconcile" | "journal" | "tax" | "ops";
+export type View = "reconcile" | "journal" | "tax" | "ops" | "period" | "evaluation";
 export type Mutation =
   | { action: "submit"; receipt_ids: string[]; invoice_id: string | null }
   | { action: "review"; revision: number }

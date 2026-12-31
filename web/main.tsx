@@ -2,6 +2,8 @@ import { createRoot } from "react-dom/client";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   LayoutDashboard,
+  ChartNoAxesCombined,
+  FlaskConical,
   BookOpenText,
   Files,
   Activity,
@@ -34,13 +36,20 @@ import {
 import { Workbench } from "./Workbench";
 import { Journal, Tax, Operations } from "./Reports";
 import "./style.css";
+import { Monthly } from "./Monthly";
+import { Evaluation } from "./EvaluationPage";
 
 const sections = [
   ["reconcile", "对账工作台", LayoutDashboard],
+  ["period", "月结报表", ChartNoAxesCombined],
   ["journal", "凭证与审计", BookOpenText],
   ["tax", "票税核对", Files],
+  ["evaluation", "Agent 评测", FlaskConical],
   ["ops", "运行监控", Activity],
 ] as const;
+// Allow sharing a page without putting batch IDs or financial data in URLs.
+const route = (): View =>
+  sections.find(([v]) => location.hash === "#" + v)?.[0] ?? "reconcile";
 const storage = () => sessionStorage.getItem("rl_token");
 const clearSession = () => {
   sessionStorage.removeItem("rl_token");
@@ -186,11 +195,25 @@ function App() {
   const [role, setRole] = useState<Role>();
   const [batches, setBatches] = useState<Batch[]>([]);
   const [id, setId] = useState("");
-  const [view, setView] = useState<View>("reconcile");
+  const [view, setView] = useState<View>(route);
+  const [asOf, setAsOf] = useState<string>();
+  const [month, setMonth] = useState("");
+  useEffect(() => {
+    const navigate = () => {
+      setAsOf(undefined);
+      setView(route());
+      setNotice(undefined);
+      setPanel(undefined);
+      setIssue("");
+      window.scrollTo(0, 0);
+    };
+    window.addEventListener("popstate", navigate);
+    return () => window.removeEventListener("popstate", navigate);
+  }, []);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; warn: boolean }>();
   const [error, setError] = useState("");
-  const [panel, setPanel] = useState<"help" | "import">();
+  const [panel, setPanel] = useState<"help" | "import" | "topup">();
   const [issue, setIssue] = useState("");
   const [epoch, setEpoch] = useState(0);
   const timer = useRef(0);
@@ -292,7 +315,7 @@ function App() {
       setBusy(false);
     }
   }
-  async function mutate(mutation: Mutation) {
+  async function mutate(mutation: Mutation, stay = false) {
     setIssue("");
     setBusy(true);
     try {
@@ -302,7 +325,9 @@ function App() {
         body,
       );
       setBatches(result);
-      if (action === "import") {
+      setAsOf(undefined);
+      if (action === "import" && !stay) {
+        setMonth("");
         const imported =
           result.find((b) => !batches.some((old) => old.id === b.id)) ??
           result.find(
@@ -311,9 +336,9 @@ function App() {
               batches.find((old) => old.id === b.id)?.receipts.length,
           );
         if (imported) setId(imported.id);
-        setView("reconcile");
+        go("reconcile");
       }
-      if (action === "review" || action === "reverse") setView("journal");
+      if (action === "review" || action === "reverse") go("journal");
       setPanel(undefined);
       setEpoch((n) => n + 1);
       notify(
@@ -332,6 +357,16 @@ function App() {
     }
   }
 
+  async function applyExample() {
+    setBusy(true);
+    try {
+      const csv = await request<string>("/api/topup");
+      await mutate({ action: "import", csv }, true);
+    } catch (e) {
+      setIssue(detail(e));
+      setBusy(false);
+    }
+  }
   if (!config || !role) {
     if (config && !config.demo && !role)
       return <Login submit={login} error={error} busy={busy} />;
@@ -351,7 +386,10 @@ function App() {
   }
   const other = role === "preparer" ? "reviewer" : "preparer";
   const switchAccount = () => (config.demo ? login(other, "") : logout());
-  function go(view: View, batch?: Batch) {
+  function go(view: View, batch?: Batch, at?: string) {
+    if (view !== route()) history.pushState(null, "", "#" + view);
+    setNotice(undefined);
+    setAsOf(at);
     if (batch) setId(batch.id);
     setView(view);
     setIssue("");
@@ -413,6 +451,8 @@ function App() {
               {
                 {
                   reconcile: "渠道结算",
+                  period: "月结报表",
+                  evaluation: "Agent 评测",
                   journal: "凭证与审计",
                   tax: "票税核对",
                   ops: "运行监控",
@@ -429,6 +469,7 @@ function App() {
                     disabled={busy}
                     aria-label="切换结算批次"
                     onChange={(e) => {
+                      setAsOf(undefined);
                       setId(e.target.value);
                       setIssue("");
                     }}
@@ -457,7 +498,7 @@ function App() {
             >
               <RefreshCw size={15} className={busy ? "spin" : ""} />
             </button>
-            {role === "preparer" && view !== "ops" && (
+            {role === "preparer" && view !== "ops" && view !== "evaluation" && (
               <button
                 aria-label="导入 CSV"
                 title="导入 CSV"
@@ -477,9 +518,14 @@ function App() {
           <>
             {view === "reconcile" ? (
               <Workbench
-                key={[active.id, active.revision, active.status, epoch].join(
-                  "/",
-                )}
+                initialDay={asOf}
+                key={[
+                  active.id,
+                  active.revision,
+                  active.status,
+                  asOf,
+                  epoch,
+                ].join("/")}
                 batch={active}
                 role={role}
                 config={config}
@@ -494,6 +540,28 @@ function App() {
               <Journal key={active.id} batch={active} go={go} />
             )}
           </>
+        )}
+        {active && view === "period" && (
+          <Monthly
+            selectedMonth={month}
+            changeMonth={setMonth}
+            key={epoch}
+            batches={batches}
+            go={go}
+            canImport={role === "preparer" && config.demo && !busy}
+            topup={() => {
+              setIssue("");
+              setPanel("topup");
+            }}
+          />
+        )}
+        {view === "evaluation" && (
+          <Evaluation
+            key={epoch + "/" + role}
+            batches={batches}
+            config={config}
+            go={go}
+          />
         )}
         {view === "tax" && <Tax batches={batches} go={go} />}
         {view === "ops" && <Operations key={epoch} config={config} />}
@@ -520,6 +588,34 @@ function App() {
           problem={issue}
         />
       )}
+      {panel === "topup" && (
+        <Modal
+          title="确认导入补收回单"
+          close={() => setPanel(undefined)}
+          busy={busy}
+        >
+          <p>
+            将样例回单 BK-0605-01 导入 RL-0604。回单日期为 2026-06-05，金额为
+            5,000.00 元。仅补录到账，不提交复核或调整票税。
+          </p>
+          <Message
+            text={
+              preview
+                ? "演示数据保留至刷新页面。"
+                : "该操作将写入本机演示账套。"
+            }
+          />
+          {issue && <Message text={issue} warn />}
+          <div className="buttons end">
+            <button disabled={busy} onClick={() => setPanel(undefined)}>
+              取消
+            </button>
+            <button disabled={busy} className="primary" onClick={applyExample}>
+              确认补收
+            </button>
+          </div>
+        </Modal>
+      )}
       {panel === "help" && (
         <Modal title="结算工作流" close={() => setPanel(undefined)}>
           <ol className="guide">
@@ -537,6 +633,12 @@ function App() {
             </li>
             <li>
               在凭证与审计中查看借贷明细。票税核对仅比较合成数据，不执行申报。
+            </li>
+            <li>
+              打开月结报表，按渠道查看跨月回款。用制单人导入补收样例，对比两个月的未清金额。
+            </li>
+            <li>
+              在 Agent 评测中运行八道样题，逐题对照事实、引用单据和执行路径。
             </li>
           </ol>
           <button className="primary full" onClick={() => setPanel(undefined)}>
