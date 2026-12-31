@@ -37,7 +37,15 @@ const events: Record<string, string> = {
 type Go = (v: View, b?: Batch, day?: string) => void;
 const time = (stamp: string) => stamp.slice(0, 19).replace("T", " ");
 
-export function Journal({ batch: b, go }: { batch: Batch; go: Go }) {
+export function Journal({
+  batch: b,
+  go,
+  preview,
+}: {
+  batch: Batch;
+  go: Go;
+  preview: boolean;
+}) {
   function save() {
     csv(b.id + "-凭证.csv", [
       [
@@ -138,7 +146,7 @@ export function Journal({ batch: b, go }: { batch: Batch; go: Go }) {
             <History size={17} />
             审计轨迹
           </h2>
-          <small>UTC</small>
+          <small>{preview ? "样例导入为模拟时间 · UTC" : "UTC"}</small>
         </div>
         <ol>
           {b.audit
@@ -159,11 +167,19 @@ export function Journal({ batch: b, go }: { batch: Batch; go: Go }) {
   );
 }
 
-export function Tax({ batches, go }: { batches: Batch[]; go: Go }) {
+export function Tax({
+  batches,
+  go,
+  initialBatch,
+}: {
+  batches: Batch[];
+  go: Go;
+  initialBatch: string;
+}) {
   const [diff, setDiff] = useState(false);
   const openBatch = (batch: Batch) =>
     go("reconcile", batch, daysFor(batch).at(-1));
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState(initialBatch);
   const selector = useRef<HTMLSelectElement>(null);
   const rows = diff ? batches.filter((b) => b.tax_diff !== 0) : batches;
   const active =

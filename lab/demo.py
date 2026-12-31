@@ -16,7 +16,7 @@ def run_demo():
             ("制单人送审", "BK-0601-02", "FP-531-B"),
         ]:
             try:
-                outcome = ledger.submit(db, batch, ["BK-0531-01", second], invoice, "preparer")
+                outcome = ledger.submit(db, batch, ["BK-0531-01", second], invoice, "preparer", 0)
                 reason = ""
             except ledger.Rejected as exc:
                 outcome, reason = "rejected", str(exc)

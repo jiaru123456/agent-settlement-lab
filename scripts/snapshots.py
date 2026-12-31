@@ -12,9 +12,15 @@ from lab import ledger
 from lab.period import build_periods
 
 
-def snapshot(batch):
-    for item in batch["audit"]:
-        item["at_utc"] = batch["date"] + "T09:00:00Z"
+def snapshot(batch, previous=None):
+    """Use reproducible times for simulated imports, never backdate a top-up."""
+    prior = previous["audit"] if previous else []
+    if len(batch["audit"]) != len(prior) + 1:
+        raise ValueError("每次生成样例须对应一次导入")
+    batch["audit"][:-1] = prior
+    last_date = max([batch["date"], *(r["booked_on"] for r in batch["receipts"]),
+                     *(i["issued_on"] for i in batch["invoices"])])
+    batch["audit"][-1]["at_utc"] = last_date + "T09:00:00Z"
     return batch
 
 
@@ -31,7 +37,7 @@ def export():
         imported = ledger.import_csv(db, template, "preparer")
         extra = [snapshot(ledger.get_batch(db, n)) for n in imported]
         ledger.import_csv(db, topup, "preparer")
-        filled = snapshot(ledger.get_batch(db, "RL-0604"))
+        filled = snapshot(ledger.get_batch(db, "RL-0604"), next(b for b in seed if b["id"] == "RL-0604"))
         for b in seed + extra + [filled]:
             key = b["id"]
             days = {b["date"], *(r["booked_on"] for r in b["receipts"]),
@@ -44,7 +50,7 @@ def export():
         for b in ledger.list_batches(db):
             key = b["id"]
             ledger.submit(db, key, [r["id"] for r in b["receipts"] if r["eligible"]],
-                          next((i["id"] for i in b["invoices"] if i["eligible"]), None), "preparer")
+                          next((i["id"] for i in b["invoices"] if i["eligible"]), None), "preparer", b["revision"])
             ledger.review(db, key, "reviewer")
             ledger.reverse(db, key, "reviewer", "离线演练")
             journals[key] = ledger.get_batch(db, key)["vouchers"]

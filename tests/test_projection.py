@@ -45,7 +45,7 @@ class ProjectionTests(unittest.TestCase):
 
     def test_no_free_text_or_identifying_evidence_in_rows(self):
         with closing(ledger.connect(self.path)) as db:
-            ledger.submit(db, "RL-0603", ["BK-0603-02"], None, "preparer")
+            ledger.submit(db, "RL-0603", ["BK-0603-02"], None, "preparer", 0)
             ledger.reject(db, "RL-0603", "reviewer", "sample comment", 1)
         result = projection.read_snapshot(self.path)
         for disallowed in ("sample comment", "reviewer", "M-017", "BK-0603", "FP-531"):

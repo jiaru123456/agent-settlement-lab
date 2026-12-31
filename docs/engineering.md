@@ -20,9 +20,13 @@
 | receipt | batch, id, date, merchant, channel, amount | 银行回单与到账分 |
 | invoice | batch, id, date, amount, tax, status, replaces | 价税合计、票面税额、active / replaced / void、被替换票号 |
 
-在草稿阶段，先导入 [双批次](../samples/import.csv)，再导入 [同额更正](../samples/correction.csv)。RL-0801 的 FP-801-A 自动转为已替换。新旧票合计相同，提交旧票仍被拒绝。重复导入原文件不会恢复旧票。新票引用非法或本文件其他行校验失败时整份文件回滚。[补收样例](../samples/topup.csv) 单独给 RL-0604 增加回单。自定义文件和追加更正请使用本机服务。
+在草稿阶段，先导入 [双批次](../samples/import.csv)，再导入 [同额更正](../samples/correction.csv)。RL-0801 的 FP-801-A 自动转为已替换。新旧票合计相同，提交旧票仍被拒绝。重复导入原文件不会恢复旧票。[补收样例](../samples/topup.csv) 单独给 RL-0604 增加回单。自定义文件和追加更正请使用本机服务。
 
-API 使用 JSON 和 Bearer 会话。机器可读请求结构由本机 `/openapi.json` 提供。未登录返回 401，无权限返回 403，业务冲突返回 409，字段错误返回 422。每个响应有 X-Request-ID。复核端必须携带实际读到的 revision，后端加写锁后再次检查，拒绝退回重提之前的旧版本。
+一次补录可包含多次更正。例如已有原票 A，先由 B 更正 A，再由 C 更正 B。可在同一文件中按任意行序提交 B（`replaced`，引用 A）和 C（`active`，引用 B），只有 C 可用于送审。若分两次补录，第一次将 B 标为 `active`，第二次补入 C 时系统自动更新 B。每次导入都必须构成完整的更正链。断链、分叉、日期倒置或其他行校验失败时整份回滚，原有效票保持不变。
+
+API 使用 JSON 和 Bearer 会话。机器可读请求结构由本机 `/openapi.json` 提供。未登录返回 401，无权限返回 403，业务冲突返回 409，字段错误返回 422。每个响应有 X-Request-ID。
+
+送审、复核、退回和冲正都须携带读取批次时的整数 `revision`。首次草稿版本为 0，送审成功后变为 1。此时立即重试相同的版本 0 请求只记录 `duplicate`。复核人退回后，草稿保留版本 1，重放旧请求返回 409。制单人须刷新核对后用版本 1 重新提交，送审版本变为 2。此时版本 1 的旧复核请求也会被拒绝。
 
 | 方法和路径 | 身份 | 结果 |
 | --- | --- | --- |
@@ -30,20 +34,22 @@ API 使用 JSON 和 Bearer 会话。机器可读请求结构由本机 `/openapi.
 | GET /api/batches | 已登录 | 账套内所有批次及单据、凭证，每批最近 100 条审计 |
 | GET /api/periods | 已登录 | [收款月报](period.md)，按单据日期汇总期初、应收、到账与期末，返回各批次回单号 |
 | POST /api/import | 制单人 | 校验 CSV，整份提交或整份回滚 |
-| POST /api/batches/{id}/submit | 制单人 | 提交回单 ID 列表与当前票号，服务端冻结证据 |
+| POST /api/batches/{id}/submit | 制单人 | 提交草稿版本 `revision`、回单列表 `receipt_ids` 和票号 `invoice_id`，服务端冻结证据 |
 | POST /api/batches/{id}/review | 复核人 | 重算并核对冻结证据、期间、修订号，生成凭证 |
 | POST /api/batches/{id}/reject · reverse | 复核人 | 退回重制或原期间反向冲正，均需原因 |
 | POST /api/batches/{id}/ask | 已登录 | 按截止日回答，返回证据 ID、工具、耗时和追踪号 |
 | GET /api/metrics · /api/investigations | 已登录 | 进程统计、最近 50 条持久化调查摘要 |
 | POST /api/logout | 已登录 | 立即注销会话 |
 
-## 三个回归问题
+## 账务回归
 
 | 故障 | 修复与机制 | 直接证据 |
 | --- | --- | --- |
 | 同月第二次到账触发唯一键 | 按回单编号和冲正标志防重，账期仅用于锁期判断。分录挂凭证号。 | test_same_month_n_receipts_book_by_source_event |
 | 零费率违反借贷约束 | 免手续费和舍入至零均省略费用行，分录仍须单边为正。 | test_zero_rate_no_invoice_or_zero_entry、test_rounds_to_zero_with_optional_zero_invoice |
 | 同额原票仍可入账 | 同批替换链、单有效票约束和状态校验。支持分次补导，不以金额判断有效性。 | test_same_amount_replaced_invoice_must_fail、test_incremental_same_amount_correction_and_replay |
+| 多次更正受补录行序影响 | 合并新旧票后校验整条关系，出错保留原票状态。 | test_multilevel_invoice_chain_matches_full_and_separate_imports、test_invalid_supplement_restores_original_active_invoice |
+| 旧送审请求重放后覆盖退回结果 | 写事务中核对草稿版本，区分重复提交和主动重提。 | test_late_submit_retry_cannot_reopen_returned_draft、[送审接口测试](../tests/test_server.py) |
 
 [账务回归测试](../lab/test_ledger.py)同时注入第二张凭证写入失败、锁期、同额不同商户和并发重放。每张凭证先验证借贷平衡，失败时撤销整个审批事务。业务拒绝单独留审计。成功审批一次后，重试原请求只记录重复操作。原期间锁定时禁止冲正，跨闭账期调整须另行设计。库内触发器限制修改和删除审计行，拥有主机和数据库管理员权限者仍属信任边界。
 

@@ -28,8 +28,8 @@ class LedgerTests(unittest.TestCase):
     def state(self, batch=BATCH):
         return ledger.get_batch(self.db, batch)
 
-    def submit(self, ids=GOOD, invoice=INVOICE, batch=BATCH):
-        return ledger.submit(self.db, batch, ids, invoice, MAKE)
+    def submit(self, ids=GOOD, invoice=INVOICE, batch=BATCH, revision=0):
+        return ledger.submit(self.db, batch, ids, invoice, MAKE, revision)
 
     def review(self, batch=BATCH, revision=1):
         return ledger.review(self.db, batch, CHECK, revision)
@@ -138,7 +138,7 @@ class LedgerTests(unittest.TestCase):
         with self.assertRaises(ledger.Rejected):
             self.review()
         with self.assertRaises(ledger.Rejected):
-            ledger.submit(self.db, BATCH, GOOD, INVOICE, CHECK)
+            ledger.submit(self.db, BATCH, GOOD, INVOICE, CHECK, 0)
         self.submit()
         for actor in (MAKE, "unassigned"):
             with self.assertRaisesRegex(ledger.Rejected, "复核"):
@@ -149,11 +149,29 @@ class LedgerTests(unittest.TestCase):
         self.submit()
         self.assertEqual(ledger.reject(self.db, BATCH, CHECK, "改后重提", 1), "draft")
         self.assertEqual(self.state()["selected_receipts"], [])
-        self.submit()
+        self.submit(revision=1)
         with self.assertRaisesRegex(ledger.Rejected, "过期"):
             self.review()
         self.assert_empty()
         self.assertEqual(self.review(revision=2), "posted")
+
+    def test_late_submit_retry_cannot_reopen_returned_draft(self):
+        self.submit()
+        self.assertEqual(self.submit(), "duplicate")
+        ledger.reject(self.db, BATCH, CHECK, "请核查后重提", 1)
+        for stale in (0, 2, True, None):
+            with self.assertRaisesRegex(ledger.Rejected, "草稿版本已过期"):
+                self.submit(revision=stale)
+        b = self.state()
+        self.assertEqual((b["status"], b["revision"], b["selected_receipts"]), ("draft", 1, []))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM submissions").fetchone()[0], 1)
+        self.assert_empty()
+        self.assertEqual(self.submit(revision=1), "submitted")
+        with self.assertRaisesRegex(ledger.Rejected, "草稿版本已过期"):
+            self.submit(revision=0)
+        self.assertEqual(self.review(revision=2), "posted")
+        self.assertEqual(self.submit(revision=1), "duplicate")
+        self.assertEqual(len(self.state()["vouchers"]), 2)
 
     def test_revalidation_detects_same_total_but_changed_evidence(self):
         self.submit()
@@ -248,6 +266,36 @@ class LedgerTests(unittest.TestCase):
             ledger.import_csv(self.db, amend.replace("FP-801-B","NEW").replace("FP-801-A","FP-801-B"), MAKE)
         self.assertEqual(self.review("RL-0801"), "posted")
 
+    def test_multilevel_invoice_chain_matches_full_and_separate_imports(self):
+        middle = "invoice,RL-0801,FP-801-B,2026-08-02,,,,,,,5000,283,replaced,FP-801-A\n"
+        latest = "invoice,RL-0801,FP-801-C,2026-08-03,,,,,,,5000,283,active,FP-801-B\n"
+        full = IMPORT.replace("active,", "replaced,") + middle + latest
+        ledger.import_csv(self.db, full, MAKE)
+        expected = self.state("RL-0801")["invoices"]
+        self.assertEqual([i["id"] for i in expected if i["eligible"]], ["FP-801-C"])
+        for supplements in ([middle + latest], [latest + middle],
+                            [middle.replace("replaced,", "active,"), latest]):
+            with self.subTest(supplements=supplements), closing(ledger.connect()) as db:
+                ledger.seed(db)
+                ledger.import_csv(db, IMPORT, MAKE)
+                for rows in supplements:
+                    self.assertEqual(ledger.import_csv(db, HEADER + rows, MAKE), ["RL-0801"])
+                self.assertEqual(ledger.get_batch(db, "RL-0801")["invoices"], expected)
+                self.assertEqual(ledger.import_csv(db, full, MAKE), [])
+                self.assertEqual(ledger.import_csv(db, IMPORT, MAKE), [])
+                self.assertEqual(ledger.get_batch(db, "RL-0801")["invoices"], expected)
+
+    def test_invalid_supplement_restores_original_active_invoice(self):
+        ledger.import_csv(self.db, IMPORT, MAKE)
+        before = self.state("RL-0801")
+        middle = "invoice,RL-0801,FP-801-B,2026-08-02,,,,,,,5000,283,replaced,FP-801-A\n"
+        latest = "invoice,RL-0801,FP-801-C,2026-08-03,,,,,,,5000,283,active,FP-801-B\n"
+        for rows in (middle, latest.replace("08-03", "08-01") + middle,
+                     middle + latest.replace("FP-801-B", "FP-801-A")):
+            with self.subTest(rows=rows), self.assertRaises(ledger.Rejected):
+                ledger.import_csv(self.db, HEADER + rows, MAKE)
+            self.assertEqual(self.state("RL-0801"), before)
+
     def test_import_replay_and_overwrite_block(self):
         self.assertEqual(ledger.import_csv(self.db, "\ufeff" + IMPORT, MAKE), ["RL-0801", "RL-0802"])
         before = ledger.list_batches(self.db)
@@ -285,7 +333,7 @@ class LedgerTests(unittest.TestCase):
             path = Path(folder) / "test.db"
             with closing(ledger.connect(path)) as db:
                 ledger.seed(db)
-                ledger.submit(db, BATCH, GOOD, INVOICE, MAKE)
+                ledger.submit(db, BATCH, GOOD, INVOICE, MAKE, 0)
             start = threading.Barrier(4, timeout=5)
 
             def approve(_):

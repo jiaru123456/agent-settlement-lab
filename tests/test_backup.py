@@ -14,7 +14,7 @@ class Recovery(unittest.TestCase):
             target = Path(temp)/"copy.sqlite3"
             init_database(Settings(source))
             with closing(ledger.connect(source)) as db:
-                ledger.submit(db, ledger.BATCH, ["BK-0531-01","BK-0601-02"], "FP-531-B", "preparer")
+                ledger.submit(db, ledger.BATCH, ["BK-0531-01","BK-0601-02"], "FP-531-B", "preparer", 0)
                 ledger.review(db, ledger.BATCH, "reviewer", 1)
                 self.assertEqual(copy(source, target), 2)
                 self.assertRaises(FileExistsError, copy, source, target)

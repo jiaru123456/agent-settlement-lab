@@ -13,7 +13,7 @@ from server import create_app, Settings
 
 BASE = "http://127.0.0.1:8765"
 BATCH = "/api/batches/RL-0531/"
-SELECTION = {"receipt_ids": ["BK-0531-01", "BK-0601-02"], "invoice_id": "FP-531-B"}
+SELECTION = {"receipt_ids": ["BK-0531-01", "BK-0601-02"], "invoice_id": "FP-531-B", "revision": 0}
 
 
 class WebTests(unittest.TestCase):
@@ -78,9 +78,23 @@ class WebTests(unittest.TestCase):
     def test_stale_review(self):
         self.send("submit", self.p, SELECTION)
         self.send("reject", self.r, {"revision":1,"reason":"复查金额"})
-        self.send("submit", self.p, SELECTION)
+        self.send("submit", self.p, {**SELECTION, "revision": 1})
         self.send("review", self.r, {"revision":1}, 409)
         self.assertEqual(self.send("review", self.r, {"revision":2})[0]["status"], "posted")
+
+    def test_submit_requires_draft_revision_and_rejects_stale_replay(self):
+        self.send("submit", self.p, {k: v for k, v in SELECTION.items() if k != "revision"}, 422)
+        for value in (False, -1, "0"):
+            self.send("submit", self.p, {**SELECTION, "revision": value}, 422)
+        self.send("submit", self.p, SELECTION)
+        retry = self.send("submit", self.p, SELECTION)[0]
+        self.assertEqual((retry["revision"], retry["audit"][-1]["outcome"]), (1, "duplicate"))
+        returned = self.send("reject", self.r, {"revision": 1, "reason": "请复查再提交"})[0]
+        self.send("submit", self.p, SELECTION, 409)
+        draft = self.client.get("/api/batches", headers=self.p).json()[0]
+        self.assertEqual((draft["status"], draft["revision"]), ("draft", 1))
+        new = self.send("submit", self.p, {**SELECTION, "revision": returned["revision"]})[0]
+        self.assertEqual((new["status"], new["revision"]), ("submitted", 2))
 
     def test_templates_and_idempotent_import(self):
         for route in ("template","topup"):
