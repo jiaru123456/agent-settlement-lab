@@ -76,9 +76,25 @@ export type Answer = {
   warning: string | null;
 };
 export type Metrics = {
-  requests: number;
-  errors: number;
-  p95_ms: number;
   agent_runs: number;
-  alerts: string[];
-};
+} & (
+  | { requests: number; errors: number; p95_ms: number; alerts: string[] }
+  | {
+      requests: null;
+      operations: number;
+      errors: null;
+      p95_ms: null;
+      alerts: null;
+    }
+);
+
+export type Investigation = Pick<Answer, "evidence" | "tools" | "traces"> & {
+  id: string;
+  at_utc: string;
+  batch: string;
+  actor: string;
+  as_of: string;
+} & (
+    | Pick<Answer, "mode" | "elapsed_ms" | "tokens" | "cost">
+    | { mode: "offline"; elapsed_ms: null; tokens: null; cost: null }
+  );

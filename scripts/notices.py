@@ -15,7 +15,3 @@ vite = (modules/"vite/LICENSE.md").read_text().split("# Licenses of bundled depe
 parts.extend(["Vite (build tool)", vite.strip()])
 out = "\n\n".join(parts) + "\n"
 (root/"THIRD-PARTY-NOTICES.txt").write_text(out)
-for filename in ["dist", "preview"]:
-    html = root/"web"/filename/"index.html"
-    if html.exists() and parts[0] not in html.read_text():
-        html.write_text(html.read_text().replace("</html>", "<!--\n"+out.replace("--", "—")+"-->\n</html>"))

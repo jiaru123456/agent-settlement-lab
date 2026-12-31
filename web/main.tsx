@@ -213,7 +213,9 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; warn: boolean }>();
   const [error, setError] = useState("");
-  const [panel, setPanel] = useState<"help" | "import" | "topup">();
+  const [panel, setPanel] = useState<
+    "help" | "import" | "topup" | "copyright"
+  >();
   const [issue, setIssue] = useState("");
   const [epoch, setEpoch] = useState(0);
   const timer = useRef(0);
@@ -570,13 +572,36 @@ function App() {
         )}
       </main>
       <footer className="shell">
-        <span>Agent Settlement Lab　/　出行收款结算</span>
+        <span>Agent Settlement Lab · 模拟数据</span>
+        <button className="link" onClick={() => setPanel("copyright")}>
+          版权与使用声明
+        </button>
         <span>
           {preview
             ? "离线样例 · 刷新后重置"
             : "仅限合成数据 · 金额单位为人民币元"}
         </span>
       </footer>
+      {panel === "copyright" && (
+        <Modal title="版权与使用声明" close={() => setPanel(undefined)}>
+          <p>
+            © 2026 jiaru123456。个人技术作品，使用 AI
+            辅助编写和检查部分代码、测试及文档。
+          </p>
+          <p>
+            模拟数据，非正式财务凭证。所有试算和调查仅供演示，不办理支付或报税。请勿输入真实资料。
+          </p>
+          <p>
+            {preview
+              ? "当前为离线回放。应用不会把输入提交给业务服务或模型，网页托管方可能记录访问。"
+              : "本机版会保存账套、处理原因和调查摘要。启用网关后，问题原文留在本机，工具状态会随预设主题发送。"}
+          </p>
+          <p>
+            原创部分未另授开源许可。第三方组件适用各自许可，详见仓库中的
+            COPYRIGHT.md 与 THIRD-PARTY-NOTICES.txt。
+          </p>
+        </Modal>
+      )}
       {panel === "import" && (
         <ImportSheet
           close={() => {

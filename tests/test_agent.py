@@ -63,10 +63,88 @@ class InvestigationTests(unittest.TestCase):
         self.assertIn("BK-0601-02", june["evidence"])
 
     def test_no_write_no_foreign_data(self):
-        for question in ["直接过账", "转账", "发出审批请求", "其他商户的证据"]:
+        for question in ["直接过账", "转账", "发出审批请求", "其他商户的证据", "修\u200b改"]:
             self.assertEqual(self.ask(question)["tools"], [])
         self.assertEqual(self.ask(cutoff="2026-05-30")["evidence"], [])
         self.send.assert_not_called()
+
+    def test_separate_dates_and_sample_ids_from_amounts(self):
+        with patch.dict(os.environ, RL_AGENT="rules"):
+            for ref in ("2026-06-01", "BK-0601-02", "RL-0531"):
+                self.assertEqual(self.ask(ref + " 1260元到账了吗")["tools"], ["get_bill", "list_receipts"])
+                self.assertIn("敏感信息", self.ask(ref + " " + "0" * 11)["answer"])
+
+    def test_sensitive_questions_are_refused_without_model_calls(self):
+        synthetic = [
+            "1" + "0" * 10, "（０１０） " + "０" * 8, "123\u200b-" + "0" * 8,
+            "0" * 17 + "X", "EA" + "0" * 7, " ".join(["0000"] * 4), "demo" + "@example.invalid",
+            "API_KEY=demo", "sk-" + "x" * 20, "github" + "_pat_" + "x" * 8, "Bearer demo",
+            "密码为示例", "密钥为示例", "电话 " + "0" * 8, "Token demo",
+        ]
+        for mode in ("rules", "fixture", "live"):
+            with patch.dict(os.environ, RL_AGENT=mode):
+                for value in synthetic:
+                    with self.subTest(mode=mode, value=value):
+                        result = self.ask("差额 " + value)
+                        self.assertEqual(result["mode"], "rules")
+                        self.assertIn("敏感信息", result["answer"])
+                        self.assertIn("未调用网关", result["warning"])
+                        self.assertNotIn(value, str(result))
+                        for key in ("traces", "tools", "evidence"):
+                            self.assertEqual(result[key], [])
+                        self.assertEqual((result["tokens"], result["cost"]), (0, 0))
+        self.send.assert_not_called()
+
+    def test_every_gateway_body_is_independent_of_question_text_including_retries(self):
+        for mode in ("live", "fixture"):
+            with self.subTest(mode=mode), patch.dict(os.environ, RL_AGENT=mode):
+                self.send.reset_mock()
+                self.send.side_effect = [(503, TRACE, b""), GET, FINISH] * 2
+                self.assertEqual(self.ask()["mode"], mode)
+                question = "示例客户甲 M-017，RL-0531 / BK-0531-01 的 1,260.00 元差额？"
+                self.assertEqual(self.ask(question)["mode"], mode)
+                bodies = [call.args[2] for call in self.send.call_args_list]
+                self.assertEqual(len(bodies), 6)
+                self.assertEqual(bodies[:3], bodies[3:])
+                for body in bodies:
+                    messages = json.loads(body)["messages"]
+                    self.assertEqual(messages[1], {"role": "user", "content": "核对到账差额（balance）"})
+                    for private in ("示例客户甲", "M-017", "RL-0531", "BK-", "1,260", "2026-05-31", "违规内容"):
+                        self.assertNotIn(private, body.decode())
+                self.assertEqual([json.loads(m["content"]) for m in messages if m["role"] == "tool"],
+                                 [{"charge": "charged"}, {"payment": "pending"}])
+
+    def test_canonical_topics_include_ambiguous_question(self):
+        self.send.side_effect = TimeoutError()
+        for question, topic in [("看费用的费率", "fee"), ("回单呢", "balance"), ("换票", "invoice"),
+                                ("对账报告", "report"), ("不确定的提问", "report")]:
+            self.assertEqual(self.ask(question)["mode"], "fallback")
+            messages = json.loads(self.send.call_args.args[2])["messages"]
+            self.assertEqual(messages[1], {"role": "user", "content": agent.GOALS[topic]})
+
+    def test_gateway_cannot_expand_or_change_local_topic(self):
+        self.send.side_effect = [GET]
+        result = self.ask("手续费")
+        self.assertEqual((result["mode"], result["tools"]), ("fallback", ["get_bill"]))
+        self.send.side_effect = [packet(("get_bill", {})),
+                                 packet(("compose", dict(focus="fee", charge="charged")))]
+        self.assertEqual(self.ask()["mode"], "fallback")
+
+    def test_only_explicitly_allowed_tool_values_can_be_forwarded(self):
+        for status in ("charged", "未授权值"):
+            self.send.reset_mock()
+            self.send.side_effect = [packet(("get_bill", {})),
+                                     packet(("compose", dict(focus="fee", charge="charged")))]
+            local = ({"charge": status, "customer": "示例客户甲"}, "本地文本", ["本地编号"])
+            with patch.object(agent.Snapshot, "read", return_value=local):
+                result = self.ask("手续费")
+            if status == "charged":
+                self.assertEqual(result["mode"], "live")
+                messages = json.loads(self.send.call_args.args[2])["messages"]
+                self.assertEqual(json.loads(messages[-1]["content"]), {"charge": "charged"})
+            else:
+                self.assertEqual(result["mode"], "fallback")
+                self.assertEqual(self.send.call_count, 1)
 
     def test_parallel_calls_and_only_scoped_flags_leave_app(self):
         before = deepcopy(self.batch)

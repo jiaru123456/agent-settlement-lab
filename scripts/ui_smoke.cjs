@@ -11,6 +11,17 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agent-settlement-lab-ui-"));
 const offline = pathToFileURL(path.resolve("web/preview/index.html")).href;
 const server = "http://127.0.0.1:18765/";
 async function run() {
+  const notices = fs
+    .readFileSync("THIRD-PARTY-NOTICES.txt", "utf8")
+    .replaceAll("--", "—");
+  for (const build of ["preview", "dist"]) {
+    const html = fs.readFileSync("web/" + build + "/index.html", "utf8");
+    assert.equal(
+      html.split(notices).length,
+      2,
+      "Expected a single complete third-party notice",
+    );
+  }
   const through = process.argv.includes("--fixture");
   const env = {
     ...process.env,
@@ -91,7 +102,23 @@ async function run() {
         await click(action);
         const file = await download;
         assert.match(file.suggestedFilename(), filename);
-        return fs.readFileSync(await file.path(), "utf8");
+        assert.match(file.suggestedFilename(), /^模拟数据-/);
+        const body = fs
+          .readFileSync(await file.path(), "utf8")
+          .replace(/^\uFEFF/, "");
+        if (action.endsWith("样例")) {
+          const source = action.startsWith("双") ? "import" : "topup";
+          assert.equal(
+            body.trim().replaceAll("\r\n", "\n"),
+            fs
+              .readFileSync("samples/" + source + ".csv", "utf8")
+              .trim()
+              .replaceAll("\r\n", "\n"),
+          );
+        } else {
+          assert.match(body, /模拟数据，非正式财务凭证/);
+        }
+        return body;
       }
       async function responsive(name) {
         if (live) await snap(name);
@@ -99,6 +126,74 @@ async function run() {
         await snap((live ? "" : "offline-") + name + "-mobile");
         await page.setViewportSize({ width: 1280, height: 840 });
       }
+      await click("版权与使用声明");
+      await page
+        .locator("dialog")
+        .getByText(/AI 辅助/)
+        .waitFor();
+      await click("关闭");
+      await click("导入 CSV");
+      await exportText("双批次样例", /import\.csv$/);
+      await exportText("补收回单样例", /topup\.csv$/);
+      await click("关闭");
+      const picker = page.getByLabel("切换结算批次");
+      await picker.selectOption("RL-0602");
+      await click("06 / 02");
+      function invoice(id) {
+        return page
+          .locator(".doc-row")
+          .filter({ has: page.getByRole("button", { name: "票据 " + id }) });
+      }
+      const original = invoice("FP-602-A"),
+        correction = invoice("FP-602-B");
+      await original
+        .locator(".flag")
+        .filter({ hasText: /^有效$/ })
+        .waitFor();
+      assert.equal(await correction.count(), 0);
+      assert.equal(await page.getByRole("radio").count(), 0);
+      await click("票据 FP-602-A");
+      await page
+        .locator("dialog dd")
+        .filter({ hasText: /^有效$/ })
+        .waitFor();
+      await click("关闭");
+      const historical = await exportText("导出底稿", /核对底稿\.csv$/);
+      assert.match(historical, /FP-602-A[^\r\n]*"有效"/);
+      assert.doesNotMatch(historical, /FP-602-B|已替换/);
+      let questions = 0;
+      page.on("request", (req) => {
+        if (req.url().endsWith("/ask")) questions++;
+      });
+      const field = page.getByLabel("询问本批次");
+      await field.fill("demo@example.invalid");
+      await click("发送问题");
+      await page.getByText(/疑似敏感信息/).waitFor();
+      assert.equal(questions, 0);
+      await field.fill("样例备注甲，发票税额一致吗？");
+      await click("发送问题");
+      await page
+        .locator(".response")
+        .getByText(/10\.87/)
+        .first()
+        .waitFor();
+      assert.equal(questions, live ? 1 : 0);
+      const answer = await exportText("保存本次调查", /调查记录.*\.txt$/);
+      assert.match(answer, /票税核对/);
+      assert.match(answer, /FP-602-A/);
+      assert.doesNotMatch(answer, /样例备注甲|FP-602-B/);
+      await click("06 / 03");
+      await original.locator(".flag").filter({ hasText: "已替换" }).waitFor();
+      await correction
+        .locator(".flag")
+        .filter({ hasText: "有效更正票" })
+        .waitFor();
+      assert.equal(await original.getByRole("radio").count(), 0);
+      assert.equal(await correction.getByRole("radio").count(), 1);
+      const current = await exportText("导出底稿", /核对底稿\.csv$/);
+      assert.match(current, /FP-602-A[^\r\n]*已替换/);
+      assert.match(current, /FP-602-B[^\r\n]*有效更正票/);
+      await picker.selectOption("RL-0531");
       const closing = page.getByTestId("closing");
       await click("月结报表");
       await closing.getByText("¥5,000.00").waitFor();
@@ -139,12 +234,18 @@ async function run() {
         await page.getByLabel("调整金额（元）").inputValue(),
         "2.14",
       );
+      await page.getByLabel("核查说明").fill("demo@example.invalid");
+      assert.equal(
+        await page.getByRole("button", { name: "导出待复核底稿" }).isDisabled(),
+        true,
+      );
       await page.getByLabel("核查说明").fill("核对当前票面后试算");
       const worksheet = await exportText(
         "导出待复核底稿",
         /票税待复核底稿.csv$/,
       );
       assert.match(worksheet, /214,214,2264,0,/);
+      await exportText("导出明细", /票税核对.csv$/);
       await responsive("tax-trial");
       await page.getByLabel("核查批次").selectOption("RL-0531");
       await page
@@ -219,18 +320,40 @@ async function run() {
         .first()
         .waitFor();
       if (live) await snap("journal");
-      const dl = page.waitForEvent("download");
-      await click("导出凭证");
-      assert.match((await dl).suggestedFilename(), /凭证.csv$/);
+      await exportText("导出凭证", /凭证.csv$/);
       await click("票税核对");
       await page.getByText("票税差异明细").waitFor();
       if (live) await snap("tax");
       await click("运行监控");
-      await page.getByText("查看追踪").first().waitFor();
+      const details = page
+        .getByText(live ? "查看追踪" : "查看回放", { exact: true })
+        .first();
+      await details.waitFor();
+      const kpis = await page.locator(".kpis").innerText();
+      if (!live) {
+        assert.match(kpis, /模拟操作次数/);
+        assert.match(kpis, /调查回放次数/);
+        assert.match(kpis, /服务错误\s*未采集/);
+        assert.match(kpis, /P95 延迟\s*未采集/);
+        await details.click();
+        await page.getByText("回放时间（UTC）").first().waitFor();
+        await page
+          .getByText(/未调用网关/)
+          .first()
+          .waitFor();
+      } else {
+        assert.match(kpis, /API 请求/);
+        assert.match(kpis, /服务错误\s*0/);
+      }
       if (live) await snap("ops");
       await click("对账工作台");
       await click("06 / 01");
       await click("冲正");
+      await page.locator("textarea").fill("demo@example.invalid");
+      assert.equal(
+        await page.getByRole("button", { name: "冲正凭证" }).isDisabled(),
+        true,
+      );
       await page.locator("textarea").fill("样例冲正");
       await click("冲正凭证");
       await page.locator(".pagebar .pill.reversed").waitFor();

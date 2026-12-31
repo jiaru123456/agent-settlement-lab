@@ -1,6 +1,13 @@
 /** Standalone demo plays generated evidence and voucher snapshots. No gateway, fetch or database. */
-import raw from "./snapshots.json";
-import type { Answer, Batch, Role, Voucher } from "./types";
+import raw from "./snapshots.json" with { type: "json" };
+import type {
+  Answer,
+  Batch,
+  Investigation,
+  Metrics,
+  Role,
+  Voucher,
+} from "./types";
 
 const samples = raw as unknown as {
   periods: Record<string, import("./period").Period[]>;
@@ -13,8 +20,10 @@ const samples = raw as unknown as {
   journals: Record<string, Voucher[]>;
 };
 const book = structuredClone(samples.seed);
-const runs: object[] = [];
-let count = 0;
+const runs: Investigation[] = [];
+// Count completed business actions only, not page loads, polling, or logins.
+let operations = 0;
+let replays = 0;
 let actor: Role =
   sessionStorage.getItem("rl_role") === "reviewer" ? "reviewer" : "preparer";
 const clean = (text: string) =>
@@ -22,7 +31,8 @@ const clean = (text: string) =>
     .replace(/^\uFEFF/, "")
     .replace(/\r\n/g, "\n")
     .trim();
-function query(q: string) {
+function query(raw: string) {
+  const q = raw.normalize("NFKC").replace(/\p{Cf}/gu, "");
   if (
     /过账|批准|删除|执行|审批|入账|修改|冲正|付款|密钥|密码|转账|其他商户/.test(
       q,
@@ -46,7 +56,6 @@ type Payload = {
   reason: string;
 };
 function simulate(path: string, p: Payload): unknown {
-  count++;
   if (path === "/api/config") return { demo: true, agent: "offline" };
   if (path === "/api/login") {
     actor = p.username;
@@ -60,15 +69,16 @@ function simulate(path: string, p: Payload): unknown {
     const key = filled ? (extra ? "both" : "filled") : extra ? "extra" : "seed";
     return { periods: samples.periods[key] };
   }
-  if (path === "/api/investigations") return runs.slice(-50).reverse();
+  if (path === "/api/investigations") return runs;
   if (path === "/api/metrics")
     return {
-      requests: count,
-      errors: 0,
-      p95_ms: 0,
-      agent_runs: runs.length,
-      alerts: [],
-    };
+      requests: null,
+      operations,
+      errors: null,
+      p95_ms: null,
+      agent_runs: replays,
+      alerts: null,
+    } satisfies Metrics;
   if (path === "/api/template") return samples.template;
   if (path === "/api/topup") return samples.topup;
   if (path === "/api/import" && actor === "preparer") {
@@ -80,6 +90,7 @@ function simulate(path: string, p: Payload): unknown {
       if (book[i]?.pending) book[i] = structuredClone(samples.filled);
     } else
       throw new Error("离线版仅支持本页两份样例，请启动本机服务导入自定义数据");
+    operations++;
     return book;
   }
   const [, , , id, op] = path.split("/");
@@ -89,14 +100,23 @@ function simulate(path: string, p: Payload): unknown {
   if (op === "ask") {
     const answer = samples.answers[[id, p.as_of, query(p.question)].join("/")];
     if (!answer) throw new Error("请使用样例日期");
-    runs.push({
-      ...answer,
-      id: "offline-" + count,
+    operations++;
+    replays++;
+    runs.unshift({
+      mode: "offline",
+      elapsed_ms: null,
+      tokens: null,
+      cost: null,
+      traces: [],
+      tools: answer.tools,
+      evidence: answer.evidence,
+      id: "offline-" + replays,
       at_utc,
       batch: id,
       actor,
       as_of: p.as_of,
     });
+    if (runs.length > 50) runs.pop();
     return answer;
   }
   if (op === "submit" && actor === "preparer" && b.status === "draft") {
@@ -142,6 +162,7 @@ function simulate(path: string, p: Payload): unknown {
     b.status = "reversed";
     b.vouchers = samples.journals[id];
   } else throw new Error("请检查状态、角色或操作原因");
+  operations++;
   b.audit.push({
     actor,
     at_utc,

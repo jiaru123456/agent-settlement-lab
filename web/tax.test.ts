@@ -59,6 +59,13 @@ test("Tax trial rejects malformed amounts, overshoots, missing and mismatched ev
   assert.equal(evidenceIssue(specimen("RL-0603")), "");
 });
 
+test("A declaration without an invoice needs review even if the fee is zero", () => {
+  const missing = { ...specimen("RL-0603"), declared_tax: 50, tax_diff: -50 };
+  assert.equal(evidenceIssue(missing), "缺少当前手续费发票");
+  assert.equal(taxTrial(missing, "0.50"), null);
+  assert.equal(taxTrial(missing, "0")?.change, 0);
+});
+
 test("A pending worksheet distinguishes the current invoice and preserves the replacement chain and note safely", () => {
   const corrected = specimen("RL-0531");
   const rows = worksheet(corrected, taxTrial(corrected, "0")!, "  =1+2  ");

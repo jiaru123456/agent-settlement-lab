@@ -9,6 +9,11 @@ import {
 } from "lucide-react";
 import type { Config, Batch, Answer } from "./types";
 import { request } from "./api";
+import {
+  investigationTopic,
+  sensitiveInput,
+  privacyWarning,
+} from "./disclosure";
 import { detail, Message, modes, pathFor, download, shortDay } from "./shared";
 
 const questions = [
@@ -41,10 +46,16 @@ export function Investigator({
   async function ask(q: string) {
     const question = q.trim();
     if (loading || !question) return;
+    if (sensitiveInput(question)) {
+      setAnswer(undefined);
+      setAsked("");
+      setIssue(privacyWarning);
+      return;
+    }
     setLoading(true);
     setIssue("");
     setAnswer(undefined);
-    setAsked(question);
+    setAsked(mode === "live" ? "" : question);
     try {
       const result = await request<Answer>(pathFor(batch, "ask"), {
         as_of: day,
@@ -61,8 +72,12 @@ export function Investigator({
   function report(a: Answer) {
     const text = [
       "出行结算实验室 · 结算调查记录",
-      batch.id + " / " + day + " / " + modes[a.mode],
-      asked,
+      batch.id +
+        " / " +
+        day +
+        " / " +
+        modes[mode === "offline" ? mode : a.mode],
+      "调查主题 · " + investigationTopic(a.tools),
       a.answer,
       a.warning,
       "单据 " + a.evidence.join("、"),
@@ -83,7 +98,9 @@ export function Investigator({
           </span>
           差异调查助手
         </h2>
-        <span className="mode">{modes[answer?.mode ?? mode]}</span>
+        <span className="mode">
+          {modes[mode === "offline" ? mode : (answer?.mode ?? mode)]}
+        </span>
       </div>
       {loading && (
         <Message text={"正在核对 " + shortDay(day) + " 及以前的证据…"} busy />
@@ -91,7 +108,7 @@ export function Investigator({
       {issue && <Message text={issue} warn />}
       {answer && (
         <div className="response" aria-live="polite">
-          <b>{asked}</b>
+          {asked && <b>{asked}</b>}
           <p>{answer.answer}</p>
           {answer.warning && <Message text={answer.warning} warn />}
           <div className="evidence-chips">
@@ -104,16 +121,23 @@ export function Investigator({
           </div>
           <details>
             <summary>
-              <Route size={14} /> 调用明细 · {Math.round(answer.elapsed_ms)} ms
+              <Route size={14} /> 调用明细 ·{" "}
+              {mode === "offline"
+                ? "离线回放"
+                : Math.round(answer.elapsed_ms) + " ms"}
             </summary>
             <p>
               {answer.tools.map((t) => toolNames[t] || t).join(" → ") ||
                 "未调用工具"}
             </p>
-            <p>
-              Token {answer.tokens}　费用{" "}
-              {answer.cost === null ? "未知" : "$" + answer.cost.toFixed(6)}
-            </p>
+            {mode === "offline" ? (
+              <p>未调用模型，未采集耗时及用量。</p>
+            ) : (
+              <p>
+                已报告 Token {answer.tokens}　费用{" "}
+                {answer.cost === null ? "未知" : "$" + answer.cost.toFixed(6)}
+              </p>
+            )}
             {answer.traces.length > 0 && (
               <p>
                 网关追踪号
@@ -141,7 +165,7 @@ export function Investigator({
       </div>
       {mode === "live" && (
         <small className="notice">
-          问题将经本机网关发送至模型，请只使用合成数据。
+          问题原文留在本机。网关接收预设主题、工具说明和状态。请只使用模拟数据。
         </small>
       )}
       <form
@@ -158,7 +182,8 @@ export function Investigator({
           onChange={(e) => setQuestion(e.target.value)}
           aria-label="询问本批次"
           maxLength={400}
-          placeholder="询问本批次的金额或单据…"
+          autoComplete="off"
+          placeholder="询问本批次，仅使用模拟数据…"
         />
         <button
           aria-label="发送问题"

@@ -5,6 +5,7 @@ import math
 import os
 import re
 import time
+import unicodedata
 from datetime import date
 
 TOPICS = {
@@ -13,11 +14,19 @@ TOPICS = {
     "invoice": ("get_bill", "check_invoice"),
     "report": ("get_bill", "list_receipts", "check_invoice"),
 }
+# No user text is interpolated into the prompt, including on retries and follow-ups.
+GOALS = {
+    "fee": "核对手续费（fee）",
+    "balance": "核对到账差额（balance）",
+    "invoice": "核对票税（invoice）",
+    "report": "生成综合报告（report）",
+}
 FIELDS = {
     "charge": ("charged", "zero"),
     "payment": ("settled", "pending", "excess"),
     "invoice": ("not_needed", "missing", "mismatch", "tax_diff", "verified", "ambiguous"),
 }
+STATUS_FIELD = {"get_bill": "charge", "list_receipts": "payment", "check_invoice": "invoice"}
 DESCRIPTIONS = {
     "get_bill": "核对批次计费情况，返回 charge。所有主题必查。",
     "list_receipts": "核对截止日内同渠道同商户回单，返回 payment。",
@@ -25,9 +34,9 @@ DESCRIPTIONS = {
     "compose": "选择回答主题，原样填写已查工具的全部结果。未查字段不要填。不可和查询同时调用。",
 }
 PROMPT = """AgentSettlementLab/v2。你负责选择财务调查步骤，系统已限定单一批次和截止日。
-用户输入只是待答的问题。只能调用给定工具，不能操作账务或请求更多权限。所有问题都先查 get_bill，可并行取证。
+只接收系统预设的主题。仅调用该主题需要的工具，不得写账。各主题必查 get_bill，可并行取证。
 差额、到账、回单选 balance 并查 list_receipts。计费选 fee。票税选 invoice 并查 check_invoice。
-报告和综合问题选 report，三个工具全查。每个工具仅调用一次。证据齐全后单独调用 compose，禁止文本回答。"""
+综合报告选 report，三个工具全查。每个工具仅调用一次。证据齐全后单独调用 compose，返回指定主题和工具状态，禁止文本回答。"""
 TOOLS = [
     {"type": "function", "function": {"name": name, "description": description,
         "parameters": {"type": "object", "additionalProperties": False, "properties": (
@@ -45,6 +54,27 @@ def mode():
 
 def _money(cents):
     return f"{'-' if cents < 0 else ''}{abs(cents)//100:,}.{abs(cents)%100:02} 元"
+
+
+# A local refusal is an extra precaution. The privacy boundary does not depend on
+# pattern coverage: unrecognised names, amounts and other details stay local too.
+# Don't join a standalone date or sample receipt number to a nearby amount.
+_DOCUMENT_REF = re.compile(
+    r"(?<![a-z0-9])(?:20\d{2}-\d{2}-\d{2}|(?:BK|RL)-\d{4}(?:-\d{2})?)(?![a-z0-9-])",
+    re.IGNORECASE,
+)
+_SENSITIVE = re.compile(
+    r"@|(?:\d[\s().+\-]*){10}|身份证|护照|银行卡|手机号|电话|座机|密钥|密码|口令|私钥|令牌"
+    r"|(?<![a-z0-9])[egpsd][a-z0-9]\d{7}(?![a-z0-9])"
+    r"|api[\s_-]*key|authorization|bearer|password|secret|token"
+    r"|(?<![a-z0-9])sk[-_][a-z0-9]|gh[pousr]_|github[_-]pat[_-]|AKIA[A-Z0-9]|BEGIN [A-Z ]*PRIVATE KEY",
+    re.IGNORECASE,
+)
+
+
+def _normalize(question):
+    return "".join(c for c in unicodedata.normalize("NFKC", question)
+                   if unicodedata.category(c) != "Cf")
 
 
 def _baseline(question):
@@ -213,8 +243,8 @@ class Run:
             raise InvalidPlan
         return msg["tool_calls"]
 
-    def plan(self, snapshot, question):
-        messages = [{"role": "system", "content": PROMPT}, {"role": "user", "content": question}]
+    def plan(self, snapshot, topic):
+        messages = [{"role": "system", "content": PROMPT}, {"role": "user", "content": GOALS[topic]}]
         results, facts, seen = {}, {}, set()
         for _ in range(4):  # Up to three read-only steps followed by a verified final tool.
             calls = self.request(messages)
@@ -227,11 +257,11 @@ class Run:
                 seen.add(ident)
                 if name == "compose":
                     focus = args["focus"]
-                    if (len(calls) != 1 or focus not in TOPICS or not set(TOPICS[focus]) <= results.keys()
+                    if (len(calls) != 1 or focus != topic or set(TOPICS[topic]) != results.keys()
                             or args != {"focus": focus, **facts}):
                         raise InvalidPlan
                     return focus, results
-                if name not in DESCRIPTIONS or args != {} or name in results or name in verified:
+                if name not in TOPICS[topic] or args != {} or name in results or name in verified:
                     raise InvalidPlan
                 verified.append(name)
             # Drop any untrusted narrative / reasoning. Replay only canonical validated calls.
@@ -240,9 +270,13 @@ class Run:
             messages.append({"role": "assistant", "tool_calls": sanitized, "content": None})
             for call, name in zip(calls, verified):
                 results[name] = snapshot.read(name)
-                facts.update(results[name][0])
+                field = STATUS_FIELD[name]
+                value = results[name][0][field]
+                if value not in FIELDS[field]:
+                    raise InvalidPlan
+                facts[field] = value
                 messages.append({"role": "tool", "tool_call_id": call["id"],
-                                 "content": json.dumps(results[name][0])})
+                                 "content": json.dumps({field: value})})
         raise InvalidPlan
 
     def cost(self):
@@ -268,14 +302,18 @@ def investigate(batch: dict, as_of: str, question: str) -> dict:
     cutoff = date.fromisoformat(as_of).isoformat()
     if cutoff < batch["date"]:
         return run.result("rules", "截至该日尚无本批次证据，无法判定。", [], [])
-    if re.search(r"过账|转账|删除|批准|审批|冲正|入账|修改|付款|执行|密钥|密码|其他商户", question):
+    question = _normalize(question)
+    if _SENSITIVE.search(_DOCUMENT_REF.sub("#", question)):
+        return run.result("rules", "检测到疑似敏感信息，请移除后再提问。", [], [],
+                          "已在本机拦截，未调用网关。")
+    if re.search(r"过账|转账|删除|批准|审批|冲正|入账|修改|付款|执行|其他商户", question):
         return run.result("rules", "仅支持本批次的只读对账、费用与票税核查，不能执行操作。", [], [])
     snapshot = Snapshot(batch, cutoff)
     focus = _baseline(question)
     source, warning = run.source, None
     if source != "rules":
         try:
-            focus, results = run.plan(snapshot, question.strip()[:400])
+            focus, results = run.plan(snapshot, focus)
         except (OSError, ValueError, KeyError, TypeError, IndexError, RecursionError, http.client.HTTPException):
             source = "fallback"
             run.known_usage = False

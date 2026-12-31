@@ -1,4 +1,4 @@
-import { csvText } from "./reconciliation";
+import { markedCsv, markedText, reportName } from "./disclosure";
 import {
   X,
   ArrowRightLeft,
@@ -35,7 +35,8 @@ export const detail = (e: unknown) =>
   e instanceof Error ? e.message : "操作未完成，请刷新重试";
 export const pathFor = (b: Batch, action: string) =>
   "/api/batches/" + encodeURIComponent(b.id) + "/" + action;
-export type View = "reconcile" | "journal" | "tax" | "ops" | "period" | "evaluation";
+export type View =
+  "reconcile" | "journal" | "tax" | "ops" | "period" | "evaluation";
 export type Mutation =
   | { action: "submit"; receipt_ids: string[]; invoice_id: string | null }
   | { action: "review"; revision: number }
@@ -123,13 +124,16 @@ export function Message({
 }
 export function download(file: string, content: string, mime = "text/csv") {
   const link = document.createElement("a");
-  link.download = file;
+  link.download = reportName(file);
   link.href = URL.createObjectURL(
-    new Blob(["\ufeff", content], { type: mime + ";charset=utf-8" }),
+    new Blob(
+      ["\ufeff", mime === "text/plain" ? markedText(content) : content],
+      { type: mime + ";charset=utf-8" },
+    ),
   );
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(link.href), 2000);
 }
 export function csv(file: string, rows: (string | number | null)[][]) {
-  download(file, csvText(rows));
+  download(file, markedCsv(rows));
 }

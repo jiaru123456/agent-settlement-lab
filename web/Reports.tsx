@@ -11,7 +11,7 @@ import {
   FileText,
   History,
 } from "lucide-react";
-import type { Batch, Config, Metrics, Answer } from "./types";
+import type { Batch, Config, Metrics, Investigation } from "./types";
 import { request } from "./api";
 import {
   detail,
@@ -303,7 +303,8 @@ export function Tax({ batches, go }: { batches: Batch[]; go: Go }) {
                     {b.invoices
                       .filter((i) => i.status === "active")
                       .map((i) => i.id)
-                      .join("、") || (b.fee ? "待核" : "免手续费")}
+                      .join("、") ||
+                      (b.fee || b.declared_tax ? "待核" : "免手续费")}
                   </td>
                   <td>{money(b.fee)}</td>
                   <td>{money(b.invoice_tax)}</td>
@@ -338,22 +339,15 @@ export function Tax({ batches, go }: { batches: Batch[]; go: Go }) {
   );
 }
 
-type Run = Omit<Answer, "warning" | "answer"> & {
-  id: string;
-  at_utc: string;
-  batch: string;
-  actor: string;
-  as_of: string;
-};
 export function Operations({ config }: { config: Config }) {
   const [metrics, setMetrics] = useState<Metrics>();
-  const [runs, setRuns] = useState<Run[]>([]);
+  const [runs, setRuns] = useState<Investigation[]>([]);
   const [error, setError] = useState("");
   useEffect(() => {
     let ignore = false;
     Promise.all([
       request<Metrics>("/api/metrics"),
-      request<Run[]>("/api/investigations"),
+      request<Investigation[]>("/api/investigations"),
     ])
       .then(([metrics, runs]) => {
         if (!ignore) {
@@ -372,33 +366,50 @@ export function Operations({ config }: { config: Config }) {
     return (
       <Message text={error || "读取运行指标…"} warn={!!error} busy={!error} />
     );
+  const offline = config.agent === "offline";
   return (
     <div className="column">
       <div className="kpis card">
         <div>
-          API 请求<b>{metrics.requests}</b>
+          {metrics.requests === null ? (
+            <>
+              模拟操作次数<b>{metrics.operations}</b>
+            </>
+          ) : (
+            <>
+              API 请求<b>{metrics.requests}</b>
+            </>
+          )}
         </div>
         <div>
           服务错误
-          <b className={metrics.errors ? "amber" : ""}>{metrics.errors}</b>
+          <b className={metrics.errors ? "amber" : ""}>
+            {metrics.errors ?? "未采集"}
+          </b>
         </div>
         <div>
-          P95 延迟<b>{metrics.p95_ms} ms</b>
+          P95 延迟
+          <b>{metrics.p95_ms === null ? "未采集" : metrics.p95_ms + " ms"}</b>
         </div>
         <div>
-          调查次数<b>{metrics.agent_runs}</b>
+          {offline ? "调查回放次数" : "调查次数"}
+          <b>{metrics.agent_runs}</b>
         </div>
       </div>
       <section className="card">
         <div className="heading row">
           <h2>运行告警</h2>
           <small>
-            {config.agent === "offline"
-              ? "离线演练，无真实服务指标"
+            {offline
+              ? "仅统计本页模拟操作，刷新后重置"
               : "进程累计 · P95 统计最近 250 个请求"}
           </small>
         </div>
-        {metrics.alerts.length === 0 ? (
+        {metrics.alerts === null ? (
+          <p className="line-note">
+            离线演示未连接服务，不采集告警、错误和延迟。模拟操作包括样例导入、账务操作和调查回放，含评测题目。
+          </p>
+        ) : metrics.alerts.length === 0 ? (
           <div className="line-note green">
             <CheckCircle2 size={15} /> 暂无告警
           </div>
@@ -412,20 +423,20 @@ export function Operations({ config }: { config: Config }) {
       </section>
       <section className="card">
         <div className="heading row">
-          <h2>最近调查记录</h2>
+          <h2>{offline ? "最近调查回放" : "最近调查记录"}</h2>
           <span className="mode">{modes[config.agent]}</span>
         </div>
         <div className="scroller">
           <table>
             <thead>
               <tr>
-                <th>时间（UTC）</th>
+                <th>{offline ? "回放时间（UTC）" : "时间（UTC）"}</th>
                 <th>批次 / 截止日</th>
                 <th>方式</th>
                 <th>耗时</th>
-                <th>Token</th>
+                <th>{offline ? "Token" : "已报告 Token"}</th>
                 <th>美元</th>
-                <th>调用记录</th>
+                <th>{offline ? "回放记录" : "调用记录"}</th>
               </tr>
             </thead>
             <tbody>
@@ -435,17 +446,36 @@ export function Operations({ config }: { config: Config }) {
                   <td>
                     {r.batch} / {r.as_of}
                   </td>
-                  <td>{modes[r.mode]}</td>
-                  <td>{Math.round(r.elapsed_ms)} ms</td>
-                  <td>{r.tokens}</td>
-                  <td>{r.cost === null ? "—" : r.cost.toFixed(6)}</td>
+                  <td>{r.mode === "offline" ? "离线回放" : modes[r.mode]}</td>
+                  <td>
+                    {r.elapsed_ms === null ? "未采集" : r.elapsed_ms + " ms"}
+                  </td>
+                  <td>
+                    {r.mode === "offline" ? "未调用" : (r.tokens ?? "未知")}
+                  </td>
+                  <td>
+                    {r.mode === "offline"
+                      ? "不计费"
+                      : r.cost === null
+                        ? "未知"
+                        : r.cost.toFixed(6)}
+                  </td>
                   <td>
                     <details>
-                      <summary>查看追踪</summary>
-                      <p>请求 · {r.id}</p>
-                      <p>工具 · {r.tools.join(" → ") || "无"}</p>
+                      <summary>{offline ? "查看回放" : "查看追踪"}</summary>
+                      <p>
+                        {offline ? "回放编号" : "请求"} · {r.id}
+                      </p>
+                      <p>
+                        {offline ? "样例工具" : "工具"} ·{" "}
+                        {r.tools.join(" → ") || "无"}
+                      </p>
                       <p>单据 · {r.evidence.join("、") || "无"}</p>
-                      <p>网关 · {r.traces.join("、") || "无"}</p>
+                      <p>
+                        {offline
+                          ? "未调用网关"
+                          : "网关 · " + (r.traces.join("、") || "无")}
+                      </p>
                     </details>
                   </td>
                 </tr>

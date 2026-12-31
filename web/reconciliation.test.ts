@@ -35,11 +35,81 @@ test("Daily view excludes future receipts and future invoice replacements", () =
 test("Multiple same-month arrivals require the current invoice even for equal totals", () => {
   const b = getBatch("RL-0602");
   const ids = b.receipts.map((r) => r.id);
+  const issued = statement(b, "2026-06-02", ids, "FP-602-A");
+  assert.deepEqual(
+    issued.invoices.map((i) => i.id),
+    ["FP-602-A"],
+  );
+  assert.equal(issued.invoiceIssue(issued.invoices[0]), "");
+  assert.equal(issued.invoiceState(issued.invoices[0]), "有效");
+  assert.equal(issued.bill, undefined);
+  assert.equal(issued.ready, false);
+  assert.equal(b.invoices[0].eligible, false);
+  assert.equal(b.invoices[0].status, "replaced");
   const old = statement(b, "2026-06-03", ids, "FP-602-A");
+  assert.equal(old.invoiceState(old.invoices[0]), "已替换");
+  assert.equal(old.bill, undefined);
   assert.equal(old.ready, false);
   const next = statement(b, "2026-06-03", ids, "FP-602-B");
+  assert.equal(next.invoiceState(next.invoices[1]), "有效更正票");
+  assert.equal(next.bill?.id, "FP-602-B");
   assert.equal(next.ready, true);
   assert.equal(next.selected.length, 3);
+});
+
+test("Each correction takes effect on its own day, even after all receipts arrive", () => {
+  const b = structuredClone(getBatch("RL-0602"));
+  const ids = b.receipts.map((r) => r.id);
+  const second = b.invoices[1];
+  b.invoices.push({
+    ...second,
+    id: "FP-602-C",
+    issued_on: "2026-06-04",
+    replaces: second.id,
+  });
+  second.status = "replaced";
+  second.eligible = false;
+  const intermediate = statement(b, "2026-06-03", ids, second.id);
+  assert.deepEqual(intermediate.invoices.map(intermediate.invoiceState), [
+    "已替换",
+    "有效更正票",
+  ]);
+  assert.equal(intermediate.pending, 0);
+  assert.equal(intermediate.ready, false);
+  assert.equal(intermediate.bill, undefined);
+  const last = statement(b, "2026-06-04", ids, "FP-602-C");
+  assert.deepEqual(last.invoices.map(last.invoiceState), [
+    "已替换",
+    "已替换",
+    "有效更正票",
+  ]);
+  assert.equal(last.ready, true);
+});
+
+test("Never restore void, pre-settlement, ambiguous or ineligible invoices", () => {
+  const b = structuredClone(getBatch("RL-0602"));
+  const ids = b.receipts.map((r) => r.id);
+  const [first, second] = b.invoices;
+  const historicalLabel = () =>
+    statement(b, b.date, ids, first.id).invoiceState(first);
+  first.issued_on = "2026-06-01";
+  assert.equal(historicalLabel(), "开票早于结算");
+  first.issued_on = b.date;
+  first.status = "void";
+  assert.equal(historicalLabel(), "已作废");
+  first.status = "replaced";
+  b.invoices.push({
+    ...second,
+    id: "FP-602-D",
+    issued_on: b.date,
+    replaces: null,
+  });
+  assert.equal(historicalLabel(), "待核验");
+  b.invoices.pop();
+  second.eligible = false;
+  const latest = statement(b, second.issued_on, ids, second.id);
+  assert.equal(latest.invoiceState(second), "待核验");
+  assert.equal(latest.ready, false);
 });
 
 test("No invoice needed for zero fees and partial receipts cannot be submitted", () => {

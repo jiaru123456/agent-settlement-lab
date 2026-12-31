@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { sensitiveInput, privacyWarning } from "./disclosure";
 import {
   ArrowUpRight,
   Download,
@@ -26,6 +27,7 @@ export function TaxReview({
   const [value, setValue] = useState("0.00");
   const [note, setNote] = useState("");
   const issue = evidenceIssue(b);
+  const blocked = sensitiveInput(note);
   const editable = !issue && b.tax_diff !== 0;
   const trial = taxTrial(b, value);
   const direction = b.tax_diff < 0 ? "调减" : "调增";
@@ -148,20 +150,28 @@ export function TaxReview({
           <input
             maxLength={120}
             placeholder="必填，请记录核对依据或待查原因"
+            autoComplete="off"
+            aria-invalid={blocked}
             value={note}
             onChange={(event) => setNote(event.target.value)}
           />
         </label>
+        {blocked && (
+          <small className="amber" role="alert">
+            {privacyWarning}
+          </small>
+        )}
         <div className="row tax-export">
           <small>
-            仅本页试算，切换批次后清空。
+            底稿包含说明，请勿填写真实资料。
             <br />
             不改账、不报税。
           </small>
           <button
             className="primary"
-            disabled={!trial || !note.trim()}
+            disabled={blocked || !trial || !note.trim()}
             onClick={() =>
+              !blocked &&
               trial &&
               note.trim() &&
               csv(b.id + "-票税待复核底稿.csv", worksheet(b, trial, note))

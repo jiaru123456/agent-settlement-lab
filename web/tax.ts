@@ -2,7 +2,7 @@ import type { Batch, Invoice } from "./types.ts";
 
 export function evidenceIssue(b: Batch) {
   const current = b.invoices.find((i) => i.status === "active");
-  if (b.fee && !current) return "缺少当前手续费发票";
+  if ((b.fee || b.declared_tax) && !current) return "缺少当前手续费发票";
   if (current && !current.eligible) return current.reason || "当前票据待核验";
   if (
     b.invoice_tax !== (current?.tax ?? 0) ||

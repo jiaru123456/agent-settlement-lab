@@ -14,6 +14,7 @@ import {
   Info,
   ChevronDown,
 } from "lucide-react";
+import { sensitiveInput, privacyWarning } from "./disclosure";
 import { daysFor, statement, scenario } from "./reconciliation";
 import { Investigator } from "./Investigator";
 import type { Batch, Config, Role } from "./types";
@@ -257,6 +258,7 @@ export function Workbench({
     chosen,
     bill,
     ready,
+    invoiceIssue,
     invoiceState,
   } = statement(b, day, receiptIds, invoiceId);
   const rate = (b.fee_bps / 100).toFixed(2) + "%";
@@ -268,7 +270,7 @@ export function Workbench({
     setReason("");
   }
   function confirm() {
-    if (!dialog) return;
+    if (!dialog || reasonBlocked) return;
     if (dialog === "submit")
       submit({
         action: dialog,
@@ -331,6 +333,7 @@ export function Workbench({
     </button>
   );
   const needsReason = dialog === "reverse" || dialog === "reject";
+  const reasonBlocked = needsReason && sensitiveInput(reason);
   const note = !isLatest
     ? "当前为历史截面，切到最新日期后可制单。"
     : draft
@@ -419,7 +422,10 @@ export function Workbench({
             <div className="line-note">截止当日暂无银行回单</div>
           )}
           {invoices.map((i) => (
-            <div key={i.id} className={"doc-row " + (!i.eligible ? "bad" : "")}>
+            <div
+              key={i.id}
+              className={"doc-row " + (invoiceIssue(i) ? "bad" : "")}
+            >
               <span className="doc-icon">
                 <FileText size={17} />
               </span>
@@ -434,7 +440,7 @@ export function Workbench({
                 </small>
               </div>
               <strong>{money(i.total)}</strong>
-              {i.eligible && b.fee > 0 ? (
+              {isLatest && !invoiceIssue(i) && b.fee > 0 ? (
                 <label className="flag">
                   <input
                     type="radio"
@@ -447,7 +453,7 @@ export function Workbench({
                   {invoiceState(i)}
                 </label>
               ) : (
-                <span className={i.eligible ? "flag" : "flag warning"}>
+                <span className={invoiceIssue(i) ? "flag warning" : "flag"}>
                   {invoiceState(i)}
                 </span>
               )}
@@ -455,7 +461,9 @@ export function Workbench({
           ))}
           {!invoices.length && (
             <div className="line-note">
-              {b.fee ? "截止当日暂无票据" : "零手续费，本批次无需费用票据。"}
+              {b.fee || b.declared_tax
+                ? "截止当日暂无票据"
+                : "零手续费，本批次无需费用票据。"}
             </div>
           )}
           {isLatest && b.tax_diff !== 0 && (
@@ -675,7 +683,9 @@ export function Workbench({
             </div>
             <div>
               <dt>费用票据</dt>
-              <dd>{bill?.id ?? "无需票据"}</dd>
+              <dd>
+                {bill?.id ?? (b.declared_tax ? "申报税额待核查" : "无需票据")}
+              </dd>
             </div>
           </dl>
           {dialog === "review" && (
@@ -692,8 +702,14 @@ export function Workbench({
                 maxLength={160}
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
-                placeholder="请填写处理原因，勿输入个人信息"
+                aria-invalid={reasonBlocked}
+                placeholder="原因会保存在本机，请仅使用模拟数据"
               />
+              {reasonBlocked && (
+                <small className="amber" role="alert">
+                  {privacyWarning}
+                </small>
+              )}
             </label>
           )}
           {issue && <Message warn text={issue} />}
@@ -709,7 +725,9 @@ export function Workbench({
             </button>
             <button
               className={needsReason ? "danger" : "primary"}
-              disabled={busy || (needsReason && !reason.trim())}
+              disabled={
+                busy || reasonBlocked || (needsReason && !reason.trim())
+              }
               onClick={confirm}
             >
               {dialog === "submit" ? "确认提交" : labels[dialog]}

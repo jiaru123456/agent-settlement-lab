@@ -29,24 +29,36 @@ export function statement(
     (r) => receiptIds.includes(r.id) && r.eligible,
   );
   const chosen = selected.reduce((sum, r) => sum + r.amount, 0);
-  const bill = invoices.find((i) => i.id === invoiceId && i.eligible);
+  const latest = day === daysFor(b).at(-1);
+  const candidates = invoices.filter(
+    (i) => !replaced.has(i.id) && i.status !== "void",
+  );
+  // A future correction changes the stored status and eligibility of its
+  // predecessor. Historical labels follow only evidence visible on this day.
+  const invoiceIssue = (i: Invoice) => {
+    if (replaced.has(i.id)) return "已替换";
+    if (i.status === "void") return "已作废";
+    if (candidates.length !== 1) return "待核验";
+    if (i.issued_on < b.date) return "开票早于结算";
+    if (i.total !== b.fee) return "金额不符";
+    if (latest && (i.status !== "active" || !i.eligible)) return "待核验";
+    return "";
+  };
+  const invoiceState = (i: Invoice) =>
+    invoiceIssue(i) || (i.replaces ? "有效更正票" : "有效");
+  // Displaying historical validity must never make an old bill selectable.
+  const bill = latest
+    ? invoices.find((i) => i.id === invoiceId && !invoiceIssue(i))
+    : undefined;
   const invalidNoFee =
     !b.fee && invoices.some((i) => i.status === "active" && i.total > 0);
   const ready =
-    day === daysFor(b).at(-1) &&
+    latest &&
     b.status === "draft" &&
     selected.length > 0 &&
     chosen === b.expected &&
     !invalidNoFee &&
     (!b.fee || !!bill);
-  const invoiceState = (i: Invoice) => {
-    if (replaced.has(i.id)) return "已替换";
-    if (i.status === "void") return "已作废";
-    if (i.issued_on < b.date) return "开票早于结算";
-    if (i.total !== b.fee) return "金额不符";
-    if (i.status === "replaced") return "待核验";
-    return i.eligible ? (i.replaces ? "有效更正票" : "有效") : "待核验";
-  };
   return {
     receipts,
     invoices,
@@ -56,6 +68,7 @@ export function statement(
     chosen,
     bill,
     ready,
+    invoiceIssue,
     invoiceState,
   };
 }

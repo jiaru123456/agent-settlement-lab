@@ -1,17 +1,24 @@
-# v0.3 验收记录
+# v0.3.1 验收记录
 
 所有数值来自本机合成账套。结果只适用于当前样例和执行环境。
 
 | 检查 | 本次结果 | 可复现入口 |
 | --- | --- | --- |
-| Python 服务与数据库 | 55 项全部通过，包含真实 PostgreSQL 16.2 临时实例 | `python -m unittest discover -v`，需 RL_TEST_PG_DSN，否则跳过 1 项 |
-| React 前端 | 类型检查、16 项回归、两个构建全部通过 | `pnpm --dir web build` 和 `pnpm --dir web offline` |
+| Python 服务与数据库 | 61 项全部通过，包含真实 PostgreSQL 16.2 临时实例 | `python -m unittest discover -v`，需 RL_TEST_PG_DSN，否则跳过 1 项 |
+| React 前端 | 类型检查、23 项回归、两个构建全部通过 | `pnpm --dir web build` 和 `pnpm --dir web offline` |
 | Chrome | 本机版与离线版均通过月报结转、补收、票税试算与导出、调查、复核、凭证导出、冲正、导入和退回。检查了桌面与 390 像素宽布局 | `node scripts/ui_smoke.cjs --fixture` |
 | 网页调查评测 | 离线回放与本机模拟网关各 8/8。错单演练后均为 7/8，还原后恢复 8/8 | [验证样例与评分规则](evaluation.md) |
 | 网关两端记录 | 一次差额调查，两端的追踪号和调用数逐一一致。第一轮查询账单和回单，第二轮整理结论 | `python scripts/check_pair.py` |
-| 规则及合成网关对照 | 各 15/15，联调 30 次 HTTP 请求，本版一次测试的调查 P95 为 10.46 ms | `python scripts/eval_agent.py --fixture` |
-| 账套列表基线 | 4 并发、120 次读取、4 个批次，初始样例一次抽测 P95 40.59 ms，服务错误 0，回单查询命中 ix_receipts 索引 | `python scripts/bench.py` |
+| 规则及合成网关对照 | 各 15/15，联调 30 次 HTTP 请求，本版一次测试的调查 P95 为 7.31 ms | `python scripts/eval_agent.py --fixture` |
+| 账套列表基线 | 4 并发、120 次读取、4 个批次，初始样例一次抽测 P95 27.43 ms，服务错误 0，回单查询命中 ix_receipts 索引 | `python scripts/bench.py` |
 | 稳定性 | 同一送审版本四次并发，1 次过账、3 次返回重复。第二张凭证写入失败时整批回滚。在线备份在独立库恢复后重试不增凭证 | [账务测试](../lab/test_ledger.py) 和 [恢复测试](../tests/test_backup.py) |
+
+## 复核修订
+
+- 选 RL-0602 的 6 月 2 日，核对原票 FP-602-A 的列表、详情和底稿显示有效，助手只引用当日证据，税额为 10.87 元。历史票不能送审。切换到 6 月 3 日，原票已被替换，只有更正票 FP-602-B 可关联。
+- 使用测试替身比对同一主题两种不同表述在首轮、重试和后续轮次的网关请求体。两组应完全一致。疑似凭据输入在本机提示移除。见[调查测试](../tests/test_agent.py)。
+- 对比两份导入模板与源文件。检查 6 类 CSV 和 2 类文本报告的用途标识，调查记录中不保留自由输入问题。对无手续费但有申报额、缺少票据的批次禁止试算调整。
+- 离线监控不显示虚构的服务指标。本机模式保留实测零值。两个网页包都仅包含一份完整的[浏览器组件许可声明](../THIRD-PARTY-NOTICES.txt)。见[浏览器回归](../scripts/ui_smoke.cjs)。
 
 ## 如何解读
 
