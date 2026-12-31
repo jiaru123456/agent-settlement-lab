@@ -1,0 +1,2 @@
+type,batch,id,date,merchant,channel,paid,refunded,fee_bps,declared_tax,amount,tax,status,replaces
+receipt,RL-0604,BK-0605-01,2026-06-05,M-017,A,,,,,500000,,,

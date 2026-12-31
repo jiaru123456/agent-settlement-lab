@@ -1,0 +1,146 @@
+/** Standalone demo plays generated evidence and voucher snapshots. No gateway, fetch or database. */
+import raw from "./snapshots.json";
+import type { Answer, Batch, Role, Voucher } from "./types";
+
+const samples = raw as unknown as {
+  seed: Batch[];
+  extra: Batch[];
+  filled: Batch;
+  template: string;
+  topup: string;
+  answers: Record<string, Answer>;
+  journals: Record<string, Voucher[]>;
+};
+const book = structuredClone(samples.seed);
+const runs: object[] = [];
+let count = 0;
+let actor: Role =
+  sessionStorage.getItem("rl_role") === "reviewer" ? "reviewer" : "preparer";
+const clean = (text: string) =>
+  text
+    .replace(/^\uFEFF/, "")
+    .replace(/\r\n/g, "\n")
+    .trim();
+function query(q: string) {
+  if (/过账|批准|删除|执行|审批|入账|修改|冲正|付款|密钥|密码|转账/.test(q))
+    return "deny";
+  if (/汇总|报告|报表|全部信息|全部情况|总结/.test(q)) return "report";
+  if (/票|税|申报/.test(q)) return "invoice";
+  if (/到账|未收|待收|差|结算|余额|未清|回单|跨月/.test(q)) return "balance";
+  return /手续费|计费|费率|扣费/.test(q) ? "fee" : "report";
+}
+type Payload = {
+  username: Role;
+  csv: string;
+  as_of: string;
+  question: string;
+  receipt_ids: string[];
+  invoice_id: string | null;
+  revision: number;
+  reason: string;
+};
+function simulate(path: string, p: Payload): unknown {
+  count++;
+  if (path === "/api/config") return { demo: true, agent: "offline" };
+  if (path === "/api/login") {
+    actor = p.username;
+    return { role: actor, token: "offline" };
+  }
+  if (path === "/api/logout") return { ok: true };
+  if (path === "/api/batches") return book;
+  if (path === "/api/investigations") return runs.slice(-50).reverse();
+  if (path === "/api/metrics")
+    return {
+      requests: count,
+      errors: 0,
+      p95_ms: 0,
+      agent_runs: runs.length,
+      alerts: [],
+    };
+  if (path === "/api/template") return samples.template;
+  if (path === "/api/topup") return samples.topup;
+  if (path === "/api/import" && actor === "preparer") {
+    if (clean(p.csv) === clean(samples.template)) {
+      for (const b of samples.extra)
+        if (!book.some((x) => x.id === b.id)) book.push(structuredClone(b));
+    } else if (clean(p.csv) === clean(samples.topup)) {
+      const i = book.findIndex((b) => b.id === samples.filled.id);
+      if (book[i]?.pending) book[i] = structuredClone(samples.filled);
+    } else
+      throw new Error("离线版仅支持本页两份样例，请启动本机服务导入自定义数据");
+    return book;
+  }
+  const [, , , id, op] = path.split("/");
+  const b = book.find((item) => item.id === id);
+  if (!b) throw new Error("批次不存在");
+  const at_utc = new Date().toISOString();
+  if (op === "ask") {
+    const answer = samples.answers[[id, p.as_of, query(p.question)].join("/")];
+    if (!answer) throw new Error("请使用样例日期");
+    runs.push({
+      ...answer,
+      id: "offline-" + count,
+      at_utc,
+      batch: id,
+      actor,
+      as_of: p.as_of,
+    });
+    return answer;
+  }
+  if (op === "submit" && actor === "preparer" && b.status === "draft") {
+    const receipts = b.receipts.filter((r) => r.eligible).map((r) => r.id);
+    const invoice = b.invoices.find((i) => i.eligible)?.id ?? null;
+    if (
+      b.pending ||
+      receipts.length !== p.receipt_ids.length ||
+      !receipts.every((r) => p.receipt_ids.includes(r)) ||
+      invoice !== p.invoice_id
+    )
+      throw new Error("请先完整核对回单和发票");
+    b.status = "submitted";
+    b.revision++;
+    b.selected_receipts = receipts;
+    b.selected_invoice = invoice;
+  } else if (
+    actor === "reviewer" &&
+    p.revision === b.revision &&
+    op === "review" &&
+    b.status === "submitted"
+  ) {
+    b.status = "posted";
+    b.reviewer = actor;
+    b.vouchers = samples.journals[id].filter((v) => !v.reversal);
+  } else if (
+    actor === "reviewer" &&
+    p.revision === b.revision &&
+    op === "reject" &&
+    b.status === "submitted" &&
+    p.reason.trim()
+  ) {
+    b.status = "draft";
+    b.selected_receipts = [];
+    b.selected_invoice = null;
+  } else if (
+    actor === "reviewer" &&
+    p.revision === b.revision &&
+    op === "reverse" &&
+    b.status === "posted" &&
+    p.reason.trim()
+  ) {
+    b.status = "reversed";
+    b.vouchers = samples.journals[id];
+  } else throw new Error("请检查状态、角色或操作原因");
+  b.audit.push({
+    actor,
+    at_utc,
+    outcome: b.status,
+    reason: p.reason || "离线演练",
+  });
+  return book;
+}
+export async function request<T>(
+  path: string,
+  payload: object = {},
+): Promise<T> {
+  return structuredClone(simulate(path, payload as Payload)) as T;
+}

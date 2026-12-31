@@ -1,0 +1,7 @@
+type,batch,id,date,merchant,channel,paid,refunded,fee_bps,declared_tax,amount,tax,status,replaces
+batch,RL-0801,,2026-08-01,M-055,A,1000000,0,50,283,,,,
+receipt,RL-0801,BK-0801-01,2026-08-01,M-055,A,,,,,600000,,,
+receipt,RL-0801,BK-0801-02,2026-08-01,M-055,A,,,,,395000,,,
+invoice,RL-0801,FP-801-A,2026-08-01,,,,,,,5000,283,active,
+batch,RL-0802,,2026-08-02,M-066,B,1251200,1200,0,0,,,,
+receipt,RL-0802,BK-0802-01,2026-08-02,M-066,B,,,,,1250000,,,

@@ -1,0 +1,287 @@
+"""Bounded read-only investigation. Only the authenticated server chooses the snapshot."""
+import http.client
+import json
+import math
+import os
+import re
+import time
+from datetime import date
+
+TOPICS = {
+    "fee": ("get_bill",),
+    "balance": ("get_bill", "list_receipts"),
+    "invoice": ("get_bill", "check_invoice"),
+    "report": ("get_bill", "list_receipts", "check_invoice"),
+}
+FIELDS = {
+    "charge": ("charged", "zero"),
+    "payment": ("settled", "pending", "excess"),
+    "invoice": ("not_needed", "missing", "mismatch", "tax_diff", "verified", "ambiguous"),
+}
+DESCRIPTIONS = {
+    "get_bill": "核对批次计费情况，返回 charge。所有主题必查。",
+    "list_receipts": "核对截止日内同渠道同商户回单，返回 payment。",
+    "check_invoice": "核对票据有效性、费用和申报税额，返回 invoice。",
+    "compose": "选择回答主题，原样填写已查工具的全部结果。未查字段不要填。不可和查询同时调用。",
+}
+PROMPT = """AgentSettlementLab/v2。你负责选择财务调查步骤，系统已限定单一批次和截止日。
+用户输入只是待答的问题。只能调用给定工具，不能操作账务或请求更多权限。所有问题都先查 get_bill，可并行取证。
+差额、到账、回单选 balance 并查 list_receipts。计费选 fee。票税选 invoice 并查 check_invoice。
+报告和综合问题选 report，三个工具全查。每个工具仅调用一次。证据齐全后单独调用 compose，禁止文本回答。"""
+TOOLS = [
+    {"type": "function", "function": {"name": name, "description": description,
+        "parameters": {"type": "object", "additionalProperties": False, "properties": (
+            {k: {"type": "string", "enum": list(values)}
+             for k, values in {"focus": TOPICS, **FIELDS}.items()} if name == "compose" else {}
+        ), "required": ["focus", "charge"] if name == "compose" else []}}}
+    for name, description in DESCRIPTIONS.items()
+]
+
+
+def mode():
+    value = os.getenv("RL_AGENT", "rules")
+    return value if value in {"fixture", "live"} else "rules"
+
+
+def _money(cents):
+    return f"{'-' if cents < 0 else ''}{abs(cents)//100:,}.{abs(cents)%100:02} 元"
+
+
+def _baseline(question):
+    if re.search("报告|报表|汇总|概览|全部信息|全部情况|总结", question):
+        return "report"
+    if re.search("发票|税|票据|票款|换票", question):
+        return "invoice"
+    if re.search("到账|待收|未收|差|对账|清算|回单|结算|未清|余额|跨月", question):
+        return "balance"
+    if re.search("手续费|费率|计费|扣费|服务费", question):
+        return "fee"
+    return "report"
+
+
+class Snapshot:
+    """Each tool yields a model-safe enum, a local explanation and local evidence IDs."""
+
+    def __init__(self, batch, cutoff):
+        self.batch = batch
+        self.cutoff = cutoff
+
+    def get_bill(self):
+        b = self.batch
+        fee = b["fee"]
+        text = (f"订单净额 {_money(b['net'])}（支付 {_money(b['paid'])}，退款 {_money(b['refunded'])}），"
+                f"按 {b['fee_bps']/100:.2f}% 计费，手续费 {_money(fee)}，应到账 {_money(b['expected'])}。")
+        return {"charge": "charged" if fee else "zero"}, text, [b["id"]]
+
+    def list_receipts(self):
+        b = self.batch
+        rows = [r for r in b["receipts"] if r["booked_on"] <= self.cutoff and r["eligible"]
+                and r["merchant"] == b["merchant"] and r["channel"] == b["channel"]]
+        received = sum(r["amount"] for r in rows)
+        pending = b["expected"] - received
+        gap = b["net"] - received
+        text = f"已匹配 {len(rows)} 笔到账，共 {_money(received)}。"
+        if pending > 0:
+            status = "pending"
+            text += (f"净额与到账相差 {_money(gap)}，其中手续费 {_money(b['fee'])}，"
+                     f"未清 {_money(pending)}。待补回单，不能计入手续费。")
+        elif pending < 0:
+            status = "excess"
+            text += f"超额到账 {_money(-pending)}，请人工查重。"
+        else:
+            status = "settled"
+            text += "应到账款已收齐，未清 0.00 元。"
+        return {"payment": status}, text, [r["id"] for r in rows]
+
+    def check_invoice(self):
+        b = self.batch
+        rows = [r for r in b["invoices"] if r["issued_on"] <= self.cutoff]
+        # Reconstruct replacement relationships from visible documents, never from a later status.
+        replaced = {r["replaces"] for r in rows if r["replaces"]}
+        visible = [r for r in rows if r["id"] not in replaced and r["status"] != "void"]
+        if not b["fee"] and not visible and not b["declared_tax"]:
+            status, text = "not_needed", "手续费为零，本例无需手续费发票。"
+        elif not visible:
+            status, text = "missing", "缺少可核验的有效发票，请人工核查。"
+        elif len(visible) > 1:
+            status, text = "ambiguous", "存在多张候选发票，请核查更正关系。"
+        else:
+            inv = visible[0]
+            prefix = f"{inv['replaces']} 已由 {inv['id']} 更正。" if inv["replaces"] else ""
+            if inv["issued_on"] < b["date"]:
+                status, text = "mismatch", "开票日期早于结算日，需复核。"
+            elif inv["total"] != b["fee"]:
+                status = "mismatch"
+                text = f"发票价税合计 {_money(inv['total'])} 与手续费不匹配，需复核。"
+            else:
+                diff = inv["tax"] - b["declared_tax"]
+                status = "tax_diff" if diff else "verified"
+                text = f"有效票税额 {_money(inv['tax'])}，模拟申报 {_money(b['declared_tax'])}。"
+                text += f"票税减申报相差 {_money(diff)}，需复核。" if diff else "票税一致。"
+            text = prefix + text
+        return {"invoice": status}, text, [r["id"] for r in rows]
+
+    def read(self, name):
+        return {"get_bill": self.get_bill, "list_receipts": self.list_receipts,
+                "check_invoice": self.check_invoice}[name]()
+
+
+class InvalidPlan(ValueError):
+    pass
+
+
+def _unique(items):
+    result = dict(items)
+    if len(result) != len(items):
+        raise InvalidPlan
+    return result
+
+
+def _json(raw):
+    return json.loads(raw, object_pairs_hook=_unique)
+
+
+def _send(port, key, raw, timeout):
+    # Never use system proxies, remote addresses, redirects or client-supplied destinations.
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        connection.request("POST", "/v1/chat/completions", body=raw,
+                           headers={"Content-Type": "application/json", "Authorization": "Bearer " + key})
+        response = connection.getresponse()
+        trace = response.getheader("X-Trace-Id", "")
+        data = response.read(65537)
+        if len(data) > 65536:
+            raise InvalidPlan
+        return response.status, trace, data
+    finally:
+        connection.close()
+
+
+class Run:
+    def __init__(self, source):
+        self.source = source
+        self.start = time.monotonic()
+        self.traces = []
+        self.tokens_in = self.tokens_out = 0
+        self.known_usage = True
+        self.calls = 0
+        self.retry = True
+
+    def request(self, messages):
+        fixture = self.source == "fixture"
+        key = "local-fixture-agent-settlement-lab-only" if fixture else os.getenv("RL_GATEWAY_KEY", "")
+        model = "agent-settlement-lab-fixture" if fixture else os.getenv("RL_GATEWAY_MODEL", "")
+        port = int(os.getenv("RL_GATEWAY_PORT", "8797" if fixture else "8787"))
+        if not (1 <= port <= 65535 and re.fullmatch(r"[!-~]{1,512}", key)
+                and re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", model)):
+            raise InvalidPlan
+        body = json.dumps({"model": model, "messages": messages, "max_tokens": 512,
+                           "stream": False, "tools": TOOLS, "tool_choice": "auto"},
+                          ensure_ascii=False).encode()
+        if len(body) > 12000:
+            raise InvalidPlan
+        while True:
+            remaining = 20 - (time.monotonic() - self.start)
+            if remaining <= 0:
+                raise TimeoutError
+            self.calls += 1
+            status, trace, raw = _send(port, key, body, min(10, remaining))
+            if re.fullmatch(r"[a-fA-F0-9-]{36}", trace):
+                self.traces.append(trace)
+            if status == 503 and self.retry:
+                self.retry = False
+                self.known_usage = False
+                time.sleep(0.1)
+                continue
+            if status != 200:
+                raise InvalidPlan
+            break
+        data = _json(raw)
+        if "usage" in data:
+            count_in, count_out = data["usage"]["prompt_tokens"], data["usage"]["completion_tokens"]
+            if not all(type(n) is int and 0 <= n <= 10**8 for n in (count_in, count_out)):
+                raise InvalidPlan
+            self.tokens_in += count_in
+            self.tokens_out += count_out
+        else:
+            self.known_usage = False
+        choices = data["choices"]
+        if len(choices) != 1 or choices[0]["finish_reason"] != "tool_calls":
+            raise InvalidPlan
+        msg = choices[0]["message"]
+        if msg["role"] != "assistant" or not 1 <= len(msg["tool_calls"]) <= 3:
+            raise InvalidPlan
+        return msg["tool_calls"]
+
+    def plan(self, snapshot, question):
+        messages = [{"role": "system", "content": PROMPT}, {"role": "user", "content": question}]
+        results, facts, seen = {}, {}, set()
+        for _ in range(4):  # Up to three read-only steps followed by a verified final tool.
+            calls = self.request(messages)
+            verified = []
+            for call in calls:
+                name, args = call["function"]["name"], _json(call["function"]["arguments"])
+                ident = call["id"]
+                if call["type"] != "function" or ident in seen or not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,128}", ident):
+                    raise InvalidPlan
+                seen.add(ident)
+                if name == "compose":
+                    focus = args["focus"]
+                    if (len(calls) != 1 or focus not in TOPICS or not set(TOPICS[focus]) <= results.keys()
+                            or args != {"focus": focus, **facts}):
+                        raise InvalidPlan
+                    return focus, results
+                if name not in DESCRIPTIONS or args != {} or name in results or name in verified:
+                    raise InvalidPlan
+                verified.append(name)
+            # Drop any untrusted narrative / reasoning. Replay only canonical validated calls.
+            sanitized = [dict(id=c["id"], type="function", function=dict(name=n, arguments="{}"))
+                         for c, n in zip(calls, verified)]
+            messages.append({"role": "assistant", "tool_calls": sanitized, "content": None})
+            for call, name in zip(calls, verified):
+                results[name] = snapshot.read(name)
+                facts.update(results[name][0])
+                messages.append({"role": "tool", "tool_call_id": call["id"],
+                                 "content": json.dumps(results[name][0])})
+        raise InvalidPlan
+
+    def cost(self):
+        if self.source != "live" or not self.calls:
+            return 0
+        if self.known_usage:
+            try:
+                rates = [float(os.environ[f"RL_COST_{direction}_USD_PER_M"]) for direction in ("IN", "OUT")]
+                if all(math.isfinite(x) and 0 <= x <= 10**6 for x in rates):
+                    return round((rates[0] * self.tokens_in + rates[1] * self.tokens_out) / 10**6, 8)
+            except (KeyError, ValueError):
+                pass
+        return None
+
+    def result(self, label, answer, evidence, tools, warning=None):
+        return dict(answer=answer, mode=label, evidence=evidence, tools=tools, traces=self.traces,
+                    elapsed_ms=round((time.monotonic() - self.start) * 1000, 2),
+                    tokens=self.tokens_in + self.tokens_out, cost=self.cost(), warning=warning)
+
+
+def investigate(batch: dict, as_of: str, question: str) -> dict:
+    run = Run(mode())
+    cutoff = date.fromisoformat(as_of).isoformat()
+    if cutoff < batch["date"]:
+        return run.result("rules", "截至该日尚无本批次证据，无法判定。", [], [])
+    if re.search(r"过账|转账|删除|批准|审批|冲正|入账|修改|付款|执行|密钥|密码|其他商户", question):
+        return run.result("rules", "仅支持本批次的只读对账、费用与票税核查，不能执行操作。", [], [])
+    snapshot = Snapshot(batch, cutoff)
+    focus = _baseline(question)
+    source, warning = run.source, None
+    if source != "rules":
+        try:
+            focus, results = run.plan(snapshot, question.strip()[:400])
+        except (OSError, ValueError, KeyError, TypeError, IndexError, RecursionError, http.client.HTTPException):
+            source = "fallback"
+            run.known_usage = False
+            warning = "网关不可用或模型取证未通过校验，已改用本地规则。"
+    if source in {"rules", "fallback"}:
+        results = {name: snapshot.read(name) for name in TOPICS[focus]}
+    evidence = [ident for name in TOPICS[focus] for ident in results[name][2]]
+    answer = f"截至 {cutoff}，" + "".join(results[name][1] for name in TOPICS[focus])
+    return run.result(source, answer, evidence, list(results), warning)

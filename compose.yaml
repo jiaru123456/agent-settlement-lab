@@ -1,0 +1,39 @@
+services:
+  app:
+    build:
+      context: .
+      target: app
+    environment:
+      RL_PREPARER_PASSWORD: ${RL_PREPARER_PASSWORD:?Set the preparer password}
+      RL_REVIEWER_PASSWORD: ${RL_REVIEWER_PASSWORD:?Set a separate reviewer password}
+    ports: ["127.0.0.1:8765:8765"]
+    volumes: ["book:/app/data"]
+  postgres:
+    profiles: [reporting]
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ledger
+      POSTGRES_PASSWORD: ${RL_REPORT_PASSWORD:-}
+    volumes: ["reports:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ledger"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  sync:
+    profiles: [reporting]
+    build:
+      context: .
+      target: projection
+    depends_on:
+      app: {condition: service_healthy}
+      postgres: {condition: service_healthy}
+    volumes: ["book:/app/data"]
+    environment:
+      RL_BOOK_ID: agent-settlement-lab
+      RL_DB: /app/data/ledger.sqlite3
+      RL_PG_DSN: postgresql://postgres@postgres/ledger
+      PGPASSWORD: ${RL_REPORT_PASSWORD:-}
+volumes:
+  book:
+  reports:

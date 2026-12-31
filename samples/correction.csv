@@ -1,0 +1,2 @@
+type,batch,id,date,merchant,channel,paid,refunded,fee_bps,declared_tax,amount,tax,status,replaces
+invoice,RL-0801,FP-801-B,2026-08-02,,,,,,,5000,283,active,FP-801-A

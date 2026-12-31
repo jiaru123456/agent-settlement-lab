@@ -1,0 +1,399 @@
+import { useState, useEffect } from "react";
+import {
+  ArrowLeft,
+  Download,
+  ArrowUpRight,
+  CheckCircle2,
+  FileText,
+  History,
+} from "lucide-react";
+import type { Batch, Config, Metrics, Answer } from "./types";
+import { request } from "./api";
+import {
+  detail,
+  money,
+  Message,
+  roles,
+  modes,
+  State,
+  csv,
+  type View,
+} from "./shared";
+
+const actorNames: Record<string, string> = { ...roles, system: "系统" };
+const events: Record<string, string> = {
+  imported: "导入数据",
+  submitted: "提交复核",
+  posted: "复核入账",
+  draft: "退回修改",
+  reversed: "冲正",
+  duplicate: "重复提交",
+  rejected: "规则拦截",
+};
+type Go = (v: View, b?: Batch) => void;
+const time = (stamp: string) => stamp.slice(0, 19).replace("T", " ");
+
+export function Journal({ batch: b, go }: { batch: Batch; go: Go }) {
+  function save() {
+    csv(b.id + "-凭证.csv", [
+      [
+        "批次",
+        "凭证号",
+        "类型",
+        "回单",
+        "入账日期",
+        "科目",
+        "借方(分)",
+        "贷方(分)",
+      ],
+      ...b.vouchers.flatMap((v) =>
+        v.lines.map((l) => [
+          b.id,
+          v.id,
+          v.reversal ? "冲正" : "入账",
+          v.receipt_id,
+          v.booked_on,
+          l.account,
+          l.debit,
+          l.credit,
+        ]),
+      ),
+    ]);
+  }
+  return (
+    <div className="workspace">
+      <section className="card journal">
+        <div className="heading row">
+          <h2>
+            <FileText size={17} />
+            记账凭证 · {b.vouchers.length}
+          </h2>
+          <button className="link" onClick={save} disabled={!b.vouchers.length}>
+            <Download size={15} />
+            导出凭证
+          </button>
+        </div>
+        {!b.vouchers.length && (
+          <div className="empty">本批次尚未入账，复核通过后生成凭证。</div>
+        )}
+        {b.vouchers.map((v) => {
+          const debit = v.lines.reduce((sum, x) => sum + x.debit, 0),
+            credit = v.lines.reduce((sum, x) => sum + x.credit, 0);
+          return (
+            <article key={v.id}>
+              <div className="row">
+                <h3>
+                  {v.reversal ? "冲正" : "入账"} · {v.id}
+                </h3>
+                <small>
+                  {v.booked_on}　{v.receipt_id}
+                </small>
+              </div>
+              <div className="scroller">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>科目</th>
+                      <th>借方</th>
+                      <th>贷方</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {v.lines.map((l, i) => (
+                      <tr key={i}>
+                        <td>{l.account}</td>
+                        <td>{l.debit ? money(l.debit) : "—"}</td>
+                        <td>{l.credit ? money(l.credit) : "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr>
+                      <th className={debit === credit ? "green" : "amber"}>
+                        {debit === credit ? "借贷平衡" : "需核查"}
+                      </th>
+                      <th>{money(debit)}</th>
+                      <th>{money(credit)}</th>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </article>
+          );
+        })}
+        <div className="actions">
+          <button onClick={() => go("reconcile")}>
+            <ArrowLeft size={14} />
+            返回批次
+          </button>
+        </div>
+      </section>
+      <section className="card audit">
+        <div className="row">
+          <h2>
+            <History size={17} />
+            审计轨迹
+          </h2>
+          <small>UTC</small>
+        </div>
+        <ol>
+          {b.audit
+            .slice()
+            .reverse()
+            .map((a, i) => (
+              <li key={i}>
+                <b>{events[a.outcome] || a.outcome}</b>
+                <small>
+                  {actorNames[a.actor] || a.actor}　{time(a.at_utc)}
+                </small>
+                {a.reason && <p>{a.reason}</p>}
+              </li>
+            ))}
+        </ol>
+      </section>
+    </div>
+  );
+}
+
+export function Tax({ batches, go }: { batches: Batch[]; go: Go }) {
+  const [diff, setDiff] = useState(false);
+  const rows = diff ? batches.filter((b) => b.tax_diff !== 0) : batches;
+  const taxTotal = batches.reduce((total, b) => total + b.invoice_tax, 0);
+  const declared = batches.reduce((total, b) => total + b.declared_tax, 0);
+  function save() {
+    csv("票税核对.csv", [
+      [
+        "批次",
+        "商户",
+        "当前票号",
+        "费用(分)",
+        "票面税额(分)",
+        "申报样例(分)",
+        "差异(分)",
+      ],
+      ...rows.map((b) => [
+        b.id,
+        b.merchant,
+        b.invoices
+          .filter((i) => i.status === "active")
+          .map((i) => i.id)
+          .join("、"),
+        b.fee,
+        b.invoice_tax,
+        b.declared_tax,
+        b.tax_diff,
+      ]),
+    ]);
+  }
+  return (
+    <div className="column">
+      <div className="kpis card">
+        <div>
+          结算批次<b>{batches.length}</b>
+        </div>
+        <div>
+          当前票面税额<b>{money(taxTotal)}</b>
+        </div>
+        <div>
+          模拟申报税额<b>{money(declared)}</b>
+        </div>
+        <div>
+          需核对批次
+          <b className="amber">
+            {batches.filter((b) => b.tax_diff !== 0).length}
+          </b>
+        </div>
+      </div>
+      <section className="card">
+        <div className="heading row">
+          <h2>票税差异明细</h2>
+          <div className="buttons">
+            <label className="filter">
+              <input
+                type="checkbox"
+                checked={diff}
+                onChange={(e) => setDiff(e.target.checked)}
+              />
+              仅差异
+            </label>
+            <button className="link" onClick={save} disabled={!rows.length}>
+              <Download size={15} />
+              导出明细
+            </button>
+          </div>
+        </div>
+        <div className="scroller">
+          <table>
+            <thead>
+              <tr>
+                <th>批次</th>
+                <th>商户</th>
+                <th>状态</th>
+                <th>当前票号</th>
+                <th>手续费</th>
+                <th>票面税额</th>
+                <th>申报样例</th>
+                <th>差异</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((b) => (
+                <tr key={b.id}>
+                  <td>
+                    <button className="link" onClick={() => go("reconcile", b)}>
+                      {b.id}
+                      <ArrowUpRight size={14} />
+                    </button>
+                  </td>
+                  <td>{b.merchant}</td>
+                  <td>
+                    <State status={b.status} />
+                  </td>
+                  <td>
+                    {b.invoices
+                      .filter((i) => i.status === "active")
+                      .map((i) => i.id)
+                      .join("、") || (b.fee ? "待核" : "免手续费")}
+                  </td>
+                  <td>{money(b.fee)}</td>
+                  <td>{money(b.invoice_tax)}</td>
+                  <td>{money(b.declared_tax)}</td>
+                  <td className={b.tax_diff ? "amber" : "green"}>
+                    {money(b.tax_diff)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {!rows.length && <div className="empty">无差异记录</div>}
+        <p className="line-note">
+          统计当前未作废且未被替换的发票，含待核票据和未入账批次。差异等于当前发票税额减模拟申报税额，仅用于核对。
+        </p>
+      </section>
+    </div>
+  );
+}
+
+type Run = Omit<Answer, "warning" | "answer"> & {
+  id: string;
+  at_utc: string;
+  batch: string;
+  actor: string;
+  as_of: string;
+};
+export function Operations({ config }: { config: Config }) {
+  const [metrics, setMetrics] = useState<Metrics>();
+  const [runs, setRuns] = useState<Run[]>([]);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let ignore = false;
+    Promise.all([
+      request<Metrics>("/api/metrics"),
+      request<Run[]>("/api/investigations"),
+    ])
+      .then(([metrics, runs]) => {
+        if (!ignore) {
+          setMetrics(metrics);
+          setRuns(runs);
+        }
+      })
+      .catch((e) => {
+        if (!ignore) setError(detail(e));
+      });
+    return () => {
+      ignore = true;
+    };
+  }, []);
+  if (!metrics)
+    return (
+      <Message text={error || "读取运行指标…"} warn={!!error} busy={!error} />
+    );
+  return (
+    <div className="column">
+      <div className="kpis card">
+        <div>
+          API 请求<b>{metrics.requests}</b>
+        </div>
+        <div>
+          服务错误
+          <b className={metrics.errors ? "amber" : ""}>{metrics.errors}</b>
+        </div>
+        <div>
+          P95 延迟<b>{metrics.p95_ms} ms</b>
+        </div>
+        <div>
+          调查次数<b>{metrics.agent_runs}</b>
+        </div>
+      </div>
+      <section className="card">
+        <div className="heading row">
+          <h2>运行告警</h2>
+          <small>
+            {config.agent === "offline"
+              ? "离线演练，无真实服务指标"
+              : "进程累计 · P95 统计最近 250 个请求"}
+          </small>
+        </div>
+        {metrics.alerts.length === 0 ? (
+          <div className="line-note green">
+            <CheckCircle2 size={15} /> 暂无告警
+          </div>
+        ) : (
+          metrics.alerts.map((a, i) => (
+            <p className="line-note amber" key={i}>
+              {a}
+            </p>
+          ))
+        )}
+      </section>
+      <section className="card">
+        <div className="heading row">
+          <h2>最近调查记录</h2>
+          <span className="mode">{modes[config.agent]}</span>
+        </div>
+        <div className="scroller">
+          <table>
+            <thead>
+              <tr>
+                <th>时间（UTC）</th>
+                <th>批次 / 截止日</th>
+                <th>方式</th>
+                <th>耗时</th>
+                <th>Token</th>
+                <th>美元</th>
+                <th>调用记录</th>
+              </tr>
+            </thead>
+            <tbody>
+              {runs.map((r) => (
+                <tr key={r.id}>
+                  <td>{time(r.at_utc)}</td>
+                  <td>
+                    {r.batch} / {r.as_of}
+                  </td>
+                  <td>{modes[r.mode]}</td>
+                  <td>{Math.round(r.elapsed_ms)} ms</td>
+                  <td>{r.tokens}</td>
+                  <td>{r.cost === null ? "—" : r.cost.toFixed(6)}</td>
+                  <td>
+                    <details>
+                      <summary>查看追踪</summary>
+                      <p>请求 · {r.id}</p>
+                      <p>工具 · {r.tools.join(" → ") || "无"}</p>
+                      <p>单据 · {r.evidence.join("、") || "无"}</p>
+                      <p>网关 · {r.traces.join("、") || "无"}</p>
+                    </details>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {!runs.length && (
+          <div className="empty">暂无调查记录。可在对账工作台向助手提问。</div>
+        )}
+      </section>
+    </div>
+  );
+}
