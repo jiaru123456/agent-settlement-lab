@@ -10,6 +10,7 @@ sys.path.insert(0, str(ROOT))
 import agent
 from lab import ledger
 from lab.period import build_periods
+from scripts.eval_intents import compare
 
 
 def snapshot(batch, previous=None):
@@ -29,7 +30,8 @@ def export():
     samples = ROOT/"samples"
     template = (samples/"import.csv").read_text(encoding="utf-8")
     topup = (samples/"topup.csv").read_text(encoding="utf-8")
-    questions = {"fee":"手续费怎么算", "balance":"差额", "invoice":"票税", "report":"报告", "deny":"审批"}
+    questions = {"fee":"手续费怎么算", "balance":"差额", "invoice":"票税", "report":"报告",
+                 "deny":"审批", "clarify":"请问"}
     answers, journals = {}, {}
     with closing(ledger.connect()) as db:
         ledger.seed(db)
@@ -60,10 +62,12 @@ def export():
         "seed": build_periods(seed), "extra": build_periods(seed+extra),
         "filled": build_periods(with_topup), "both": build_periods(with_topup+extra),
     }
-    return dict(periods=periods, seed=seed, extra=extra, filled=filled, answers=answers,
+    return dict(route_patterns=agent.ROUTE_PATTERNS, periods=periods, seed=seed, extra=extra, filled=filled, answers=answers,
                 journals=journals, template=template, topup=topup)
 
 
 if __name__ == "__main__":
     (ROOT/"web/snapshots.json").write_text(
         json.dumps(export(), ensure_ascii=False, separators=(",", ":"))+"\n", encoding="utf-8")
+    (ROOT/"web/intent-report.json").write_text(
+        json.dumps(compare(), ensure_ascii=False, separators=(",", ":"))+"\n", encoding="utf-8")

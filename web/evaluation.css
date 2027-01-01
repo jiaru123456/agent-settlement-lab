@@ -73,6 +73,26 @@ button.ev-cases[aria-pressed="true"] {
 .ev-detail svg {
   vertical-align: middle;
 }
+.ev-intents {
+  margin: 0;
+  padding: 16px;
+  color: inherit;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.ev-intents table {
+  margin-top: 12px;
+}
+.ev-intents :is(th, td) {
+  padding: 9px 6px;
+}
+.ev-intents td:first-child {
+  white-space: normal;
+  min-width: 10em;
+}
+.ev-intents svg {
+  vertical-align: middle;
+}
 .ev-error {
   grid-column: 2/-1;
 }

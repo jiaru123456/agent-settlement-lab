@@ -1,5 +1,11 @@
 /** Standalone demo plays generated evidence and voucher snapshots. No gateway, fetch or database. */
+import {
+  simulateFiling,
+  type FilingVersion,
+  type FilingChange,
+} from "./filing.ts";
 import raw from "./snapshots.json" with { type: "json" };
+import { sensitiveInput } from "./disclosure.ts";
 import type {
   Answer,
   Batch,
@@ -20,6 +26,7 @@ const samples = raw as unknown as {
   journals: Record<string, Voucher[]>;
 };
 const book = structuredClone(samples.seed);
+const filings = new Map<string, FilingVersion[]>();
 const runs: Investigation[] = [];
 // Count completed business actions only, not page loads, polling, or logins.
 let operations = 0;
@@ -31,19 +38,31 @@ const clean = (text: string) =>
     .replace(/^\uFEFF/, "")
     .replace(/\r\n/g, "\n")
     .trim();
-function query(raw: string) {
-  const q = raw.normalize("NFKC").replace(/\p{Cf}/gu, "");
-  if (
-    /过账|批准|删除|执行|审批|入账|修改|冲正|付款|密钥|密码|转账|其他商户/.test(
-      q,
-    )
-  )
-    return "deny";
-  if (/汇总|报告|报表|概览|全部信息|全部情况|总结/.test(q)) return "report";
-  if (/发票|税|票据|票款|换票/.test(q)) return "invoice";
-  if (/到账|未收|待收|差|对账|清算|结算|余额|未清|回单|跨月/.test(q))
-    return "balance";
-  return /手续费|计费|费率|扣费|服务费/.test(q) ? "fee" : "report";
+// The same vocabulary as agent.route, generated with the evidence snapshots.
+const patterns = Object.fromEntries(
+  Object.entries(raw.route_patterns).map(([name, pattern]) => [
+    name,
+    new RegExp(pattern, name === "exclude" ? "gu" : "u"),
+  ]),
+) as Record<keyof typeof raw.route_patterns, RegExp>;
+function query(text: string) {
+  if (sensitiveInput(text)) return "deny";
+  const q = text
+    .normalize("NFKC")
+    .replace(/[\p{Cf}\s]/gu, "")
+    .replace(patterns.context, "");
+  if (patterns.deny.test(q)) return "deny";
+  const scope = q.replace(patterns.exclude, "");
+  if (patterns.report.test(scope)) return "report";
+  const invoice = patterns.invoice.test(scope);
+  const balance =
+    patterns.balance.test(scope) ||
+    scope
+      .split(patterns.split)
+      .some((part) => patterns.gap.test(part) && !patterns.invoice.test(part));
+  if (balance) return invoice ? "report" : "balance";
+  if (invoice) return "invoice";
+  return patterns.fee.test(scope) ? "fee" : "clarify";
 }
 type Payload = {
   username: Role;
@@ -96,6 +115,21 @@ function simulate(path: string, p: Payload): unknown {
   const [, , , id, op] = path.split("/");
   const b = book.find((item) => item.id === id);
   if (!b) throw new Error("批次不存在");
+  if (op === "filing") {
+    const prev = filings.get(id) ?? [];
+    if (!("action" in p)) return { history: prev };
+    const history = simulateFiling(
+      b,
+      prev,
+      actor,
+      p as unknown as FilingChange,
+    );
+    if (history !== prev) {
+      filings.set(id, history);
+      operations++;
+    }
+    return { history };
+  }
   const at_utc = new Date().toISOString();
   if (op === "ask") {
     const answer = samples.answers[[id, p.as_of, query(p.question)].join("/")];

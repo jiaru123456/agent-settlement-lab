@@ -30,6 +30,13 @@ RL_DB=data/recovered.sqlite3 RL_PORT=8766 python server.py
 
 ## 复现验证
 
+两个项目均安装依赖并完成构建后，在结算项目根目录执行下列命令。网关目录应来自已核实的源码。验证脚本只启动本机临时账套与合成上游，检查端到端追踪、两套评测和浏览器流程，退出时关闭进程。macOS 和 Linux 支持进程组清理。浏览器依赖见下方示例。
+
+```sh
+NODE_PATH="$PWD/.tools/node_modules" python scripts/verify_pair.py ../agent-stream-gateway
+```
+
+
 - `python -m unittest discover -v` 运行账务、HTTP、调查、恢复和报表测试。PostgreSQL 测试要求提供独立的 RL_TEST_PG_DSN。
 - `python scripts/bench.py --clients 4 --count 120` 使用临时 SQLite 和 ASGI TestClient，预热 5 次后读取四个完整批次，输出 P50、P95、错误、吞吐和回单查询计划。这是本机应用层基线，不含外网、浏览器、模型和公网排队时间。
 - `python scripts/eval_agent.py --fixture` 需要已启动的联调网关。题目按关键事实、证据集合和执行路径打分，回退不算联调成功。真实模型另行评测。
@@ -41,4 +48,4 @@ npm install --prefix .tools --ignore-scripts playwright@1.62.1
 NODE_PATH="$PWD/.tools/node_modules" node scripts/ui_smoke.cjs
 ```
 
-[持续集成配置](../.github/workflows/check.yml)运行回归、检查快照一致性、构建本机与离线页面、验证容器启动并保存单文件页面。工作流仅在仓库维护者手动触发时运行，未设置自动部署。公开前仅分发静态预览或经检查的源码包，不上传账库、日志、环境文件或真实单据。
+[持续集成配置](../.github/workflows/check.yml)运行回归、检查快照一致性、构建本机与离线页面、验证容器启动并保存单文件页面。向 main、dev_* 推送，向 main 发起拉取请求或手动触发时运行。联调固定配套网关提交，运行网关测试、合成上游与浏览器回归。仅申请仓库内容读取权限，工作流不部署服务。公开前仅分发静态预览或经检查的源码包，不上传账库、日志、环境文件或真实单据。

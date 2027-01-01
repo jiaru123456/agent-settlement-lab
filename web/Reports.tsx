@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from "react";
+import { FilingPanel } from "./FilingPanel";
 import { TaxReview } from "./taxReview";
 import { daysFor } from "./reconciliation";
 import { evidenceIssue } from "./tax";
@@ -170,16 +171,27 @@ export function Journal({
 export function Tax({
   batches,
   go,
-  initialBatch,
+  selected,
+  setSelected,
+  role,
+  demo,
+  switchAccount,
+  refresh,
+  epoch,
 }: {
   batches: Batch[];
   go: Go;
-  initialBatch: string;
+  selected: string;
+  setSelected: (id: string) => void;
+  role: import("./types").Role;
+  demo: boolean;
+  switchAccount: () => void;
+  refresh: () => Promise<boolean>;
+  epoch: number;
 }) {
   const [diff, setDiff] = useState(false);
   const openBatch = (batch: Batch) =>
     go("reconcile", batch, daysFor(batch).at(-1));
-  const [selected, setSelected] = useState(initialBatch);
   const selector = useRef<HTMLSelectElement>(null);
   const rows = diff ? batches.filter((b) => b.tax_diff !== 0) : batches;
   const active =
@@ -265,6 +277,19 @@ export function Tax({
             open={() => openBatch(active)}
           />
         </section>
+      )}
+      {active && (
+        <FilingPanel
+          key={[active.id, role, epoch, active.revision].join("/")}
+          batch={active}
+          role={role}
+          demo={demo}
+          refresh={refresh}
+          switchAccount={() => {
+            setSelected(active.id);
+            switchAccount();
+          }}
+        />
       )}
       <section className="card">
         <div className="heading row tax-toolbar">
