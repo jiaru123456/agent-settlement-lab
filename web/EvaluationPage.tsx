@@ -164,6 +164,7 @@ export function Evaluation({
         const answer = await request<Answer>(pathFor(b, "ask"), {
           question: s.question,
           as_of: s.cutoff,
+          evidence_version: b.evidence_version,
         });
         const score = grade(s, source, answer, seen);
         for (const id of answer.traces) seen.add(id);

@@ -38,6 +38,19 @@ class LedgerTests(unittest.TestCase):
         for table in ("approvals", "vouchers", "entries"):
             self.assertEqual(self.db.execute("SELECT count(*) FROM " + table).fetchone()[0], 0)
 
+    def test_direct_reason_rejection_does_not_persist_input(self):
+        self.submit()
+        for action, status in ((ledger.reject, "submitted"), (ledger.reverse, "posted")):
+            if status == "posted":
+                self.review()
+            for note in ("demo@example.invalid", "两行\n退回", "复查"*81):
+                with self.assertRaises(ledger.Rejected):
+                    action(self.db, BATCH, CHECK, note, revision=1)
+                self.assertEqual(self.state()["status"], status)
+                self.assertNotIn(note, [a["reason"] for a in self.state()["audit"]])
+                self.assertNotIn("demo@", str(self.state()["audit"]))
+        self.assertEqual(ledger.clean_reason(" 复查 BK-0604-02 "), "复查 BK-0604-02")
+
     def test_fee_rounding(self):
         self.assertEqual(ledger.fee_cents(12800000, 50), 64000)
         self.assertEqual(ledger.fee_cents(99, 50), 0)

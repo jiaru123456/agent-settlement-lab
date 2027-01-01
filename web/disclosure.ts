@@ -27,6 +27,20 @@ export function sensitiveInput(raw: string) {
   );
 }
 
+// Count Unicode code points like the API. Only ASCII spaces are printable
+// separators, so hidden characters and pasted line breaks cannot enter audit.
+export function reasonError(raw: string) {
+  if (
+    typeof raw !== "string" ||
+    !raw.trim() ||
+    [...raw].length > 160 ||
+    /[\p{C}\p{Z}]/u.test(raw.replaceAll(" ", ""))
+  ) {
+    return "处理原因须为 1 至 160 个可见字符，请勿换行";
+  }
+  return sensitiveInput(raw) ? privacyWarning : "";
+}
+
 // Preserve existing column order and formula neutralisation. Leave the two
 // machine-readable import templates byte-compatible with the CSV parser.
 export function markedCsv(rows: (string | number | null)[][]) {

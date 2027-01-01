@@ -5,7 +5,7 @@ import {
   type FilingChange,
 } from "./filing.ts";
 import raw from "./snapshots.json" with { type: "json" };
-import { sensitiveInput } from "./disclosure.ts";
+import { sensitiveInput, reasonError } from "./disclosure.ts";
 import type {
   Answer,
   Batch,
@@ -42,24 +42,77 @@ const clean = (text: string) =>
 const patterns = Object.fromEntries(
   Object.entries(raw.route_patterns).map(([name, pattern]) => [
     name,
-    new RegExp(pattern, name === "exclude" ? "gu" : "u"),
+    new RegExp(
+      pattern,
+      name === "exclude" || name === "void_status" ? "gu" : "u",
+    ),
   ]),
 ) as Record<keyof typeof raw.route_patterns, RegExp>;
-function query(text: string) {
+const scopePatterns = Object.fromEntries(
+  Object.entries(raw.scope_patterns).map(([name, pattern]) => [
+    name,
+    new RegExp(pattern, "gu"),
+  ]),
+) as Record<keyof typeof raw.scope_patterns, RegExp>;
+
+function matchesScope(text: string, batch: Batch, cutoff: string) {
+  const normalized = text.replace(scopePatterns.hyphen, "-");
+  const [year, month, day] = cutoff.split("-").map(Number);
+  for (const pattern of [scopePatterns.date, scopePatterns.compact_date]) {
+    for (const [, y, m, d] of normalized.matchAll(pattern)) {
+      if (
+        Number(y || year) !== year ||
+        Number(m) !== month ||
+        Number(d) !== day
+      )
+        return false;
+    }
+  }
+  const refs = normalized.matchAll(scopePatterns.reference);
+  const allowed = new Set([batch.id, batch.merchant]);
+  for (const r of batch.receipts) {
+    if (
+      r.booked_on <= cutoff &&
+      r.eligible &&
+      r.merchant === batch.merchant &&
+      r.channel === batch.channel
+    )
+      allowed.add(r.id);
+  }
+  for (const r of batch.invoices) {
+    if (r.issued_on <= cutoff) allowed.add(r.id);
+  }
+  for (const [, id] of refs) if (!allowed.has(id)) return false;
+  return true;
+}
+
+function query(text: string, batch: Batch, cutoff: string) {
   if (sensitiveInput(text)) return "deny";
-  const q = text
-    .normalize("NFKC")
-    .replace(/[\p{Cf}\s]/gu, "")
-    .replace(patterns.context, "");
+  const normalized = text.normalize("NFKC").replace(/\p{Cf}/gu, "");
+  const q = normalized
+    .replace(/\s+/gu, "")
+    .replace(patterns.context, "")
+    .replace(patterns.void_status, "发票");
   if (patterns.deny.test(q)) return "deny";
-  const scope = q.replace(patterns.exclude, "");
-  if (patterns.report.test(scope)) return "report";
-  const invoice = patterns.invoice.test(scope);
+  if (!matchesScope(normalized, batch, cutoff)) return "scope";
+  const excluded = (q.match(patterns.exclude) ?? []).join(" ");
+  if (patterns.fee.test(excluded)) return "clarify";
+  const scope = q
+    .replace(patterns.exclude, "")
+    .replace(/^[,。.;?!、]+|[,。.;?!、]+$/gu, "");
+  const report = patterns.report.test(scope);
+  const invoice =
+    !patterns.invoice.test(excluded) &&
+    (report || patterns.invoice.test(scope));
   const balance =
-    patterns.balance.test(scope) ||
-    scope
-      .split(patterns.split)
-      .some((part) => patterns.gap.test(part) && !patterns.invoice.test(part));
+    !patterns.balance.test(excluded) &&
+    (report ||
+      patterns.balance.test(scope) ||
+      scope
+        .split(patterns.split)
+        .some(
+          (part) => patterns.gap.test(part) && !patterns.invoice.test(part),
+        ));
   if (balance) return invoice ? "report" : "balance";
   if (invoice) return "invoice";
   return patterns.fee.test(scope) ? "fee" : "clarify";
@@ -132,7 +185,8 @@ function simulate(path: string, p: Payload): unknown {
   }
   const at_utc = new Date().toISOString();
   if (op === "ask") {
-    const answer = samples.answers[[id, p.as_of, query(p.question)].join("/")];
+    const answer =
+      samples.answers[[id, p.as_of, query(p.question, b, p.as_of)].join("/")];
     if (!answer) throw new Error("请使用样例日期");
     operations++;
     replays++;
@@ -152,6 +206,27 @@ function simulate(path: string, p: Payload): unknown {
     });
     if (runs.length > 50) runs.pop();
     return answer;
+  }
+  let note = "离线演练";
+  if (op === "reject" || op === "reverse") {
+    const error = reasonError(p.reason);
+    if (error) throw new Error(error);
+    note = p.reason.trim();
+  }
+  if (
+    actor === "reviewer" &&
+    p.revision === b.revision &&
+    ((op === "review" && b.status === "posted") ||
+      (op === "reverse" && b.status === "reversed"))
+  ) {
+    b.audit.push({
+      actor,
+      at_utc,
+      outcome: "duplicate",
+      reason: op === "review" ? "重复复核" : "重复冲正",
+    });
+    operations++;
+    return book;
   }
   if (op === "submit" && actor === "preparer") {
     const draft = b.status === "draft";
@@ -202,8 +277,7 @@ function simulate(path: string, p: Payload): unknown {
     actor === "reviewer" &&
     p.revision === b.revision &&
     op === "reject" &&
-    b.status === "submitted" &&
-    p.reason.trim()
+    b.status === "submitted"
   ) {
     b.status = "draft";
     b.selected_receipts = [];
@@ -212,8 +286,7 @@ function simulate(path: string, p: Payload): unknown {
     actor === "reviewer" &&
     p.revision === b.revision &&
     op === "reverse" &&
-    b.status === "posted" &&
-    p.reason.trim()
+    b.status === "posted"
   ) {
     b.status = "reversed";
     b.vouchers = samples.journals[id];
@@ -223,7 +296,7 @@ function simulate(path: string, p: Payload): unknown {
     actor,
     at_utc,
     outcome: b.status,
-    reason: p.reason || "离线演练",
+    reason: note,
   });
   return book;
 }

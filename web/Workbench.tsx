@@ -14,7 +14,7 @@ import {
   Info,
   ChevronDown,
 } from "lucide-react";
-import { sensitiveInput, privacyWarning } from "./disclosure";
+import { reasonError } from "./disclosure";
 import { daysFor, statement, scenario } from "./reconciliation";
 import { Investigator } from "./Investigator";
 import type { Batch, Config, Role } from "./types";
@@ -264,6 +264,7 @@ export function Workbench({
   const rate = (b.fee_bps / 100).toFixed(2) + "%";
   const bankDoc = receipts.find((r) => r.id === doc);
   const invoiceDoc = invoices.find((i) => i.id === doc);
+  const missingDoc = doc !== b.id && !bankDoc && !invoiceDoc;
   function show(action: Action) {
     clear();
     setDialog(action);
@@ -334,7 +335,8 @@ export function Workbench({
     </button>
   );
   const needsReason = dialog === "reverse" || dialog === "reject";
-  const reasonBlocked = needsReason && sensitiveInput(reason);
+  const reasonIssue = needsReason ? reasonError(reason) : "";
+  const reasonBlocked = !!reasonIssue;
   const note = !isLatest
     ? "当前为历史截面，切到最新日期后可制单。"
     : draft
@@ -531,7 +533,7 @@ export function Workbench({
       </div>
       <aside className="column">
         <Investigator
-          key={day}
+          key={[day, b.evidence_version].join("/")}
           mode={config.agent}
           day={day}
           batch={b}
@@ -576,7 +578,12 @@ export function Workbench({
           </div>
         </section>
       </aside>
-      {doc && (
+      {doc && missingDoc && (
+        <Modal title="无法查看单据" close={() => setDoc(undefined)}>
+          <p>当前视图没有这张单据，请刷新账套后重新调查。</p>
+        </Modal>
+      )}
+      {doc && !missingDoc && (
         <Modal
           title={bankDoc ? "银行回单" : invoiceDoc ? "手续费票据" : "渠道账单"}
           close={() => setDoc(undefined)}
@@ -584,7 +591,7 @@ export function Workbench({
           <dl>
             <div>
               <dt>单据编号</dt>
-              <dd>{bankDoc?.id ?? invoiceDoc?.id ?? b.id}</dd>
+              <dd>{doc}</dd>
             </div>
             {bankDoc ? (
               <>
@@ -700,15 +707,14 @@ export function Workbench({
               处理原因
               <textarea
                 rows={3}
-                maxLength={160}
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
                 aria-invalid={reasonBlocked}
-                placeholder="原因会保存在本机，请仅使用模拟数据"
+                placeholder="请用单行填写，最多 160 字，仅使用模拟数据"
               />
-              {reasonBlocked && (
+              {reason && reasonBlocked && (
                 <small className="amber" role="alert">
-                  {privacyWarning}
+                  {reasonIssue}
                 </small>
               )}
             </label>
@@ -726,9 +732,7 @@ export function Workbench({
             </button>
             <button
               className={needsReason ? "danger" : "primary"}
-              disabled={
-                busy || reasonBlocked || (needsReason && !reason.trim())
-              }
+              disabled={busy || reasonBlocked}
               onClick={confirm}
             >
               {dialog === "submit" ? "确认提交" : labels[dialog]}

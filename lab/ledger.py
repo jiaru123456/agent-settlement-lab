@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 
 from .intake import Rejected, parse
+from .privacy import sensitive_input
 
 BATCH = "RL-0531"
 BANK = "银行存款"
@@ -392,10 +393,12 @@ def review(db, batch_id, actor, revision=None):
     return _change(db, batch_id, actor, "reviewer", approve, revision)
 
 
-def _reason(text):
-    if (not isinstance(text, str) or not text.strip() or len(text) > 200
+def clean_reason(text):
+    if (not isinstance(text, str) or not text.strip() or len(text) > 160
             or not text.isprintable()):
-        raise Rejected("需填写 1 至 200 个可见字符的操作原因")
+        raise Rejected("处理原因须为 1 至 160 个可见字符，请勿换行")
+    if sensitive_input(text):
+        raise Rejected("处理原因含疑似敏感信息，请只使用合成数据")
     return text.strip()
 
 
@@ -403,15 +406,16 @@ def reject(db, batch_id, actor, reason, revision=None):
     def send_back(b):
         if b["status"] != "submitted":
             raise Rejected("仅待复核批次可退回")
+        note = clean_reason(reason)
         db.execute("UPDATE batches SET status='draft' WHERE id=?", (batch_id,))
-        return "draft", _reason(reason)
+        return "draft", note
     return _change(db, batch_id, actor, "reviewer", send_back, revision)
 
 
 def reverse(db, batch_id, actor, reason, revision=None):
     """Append compensating vouchers in the original periods only if all remain open."""
     def compensate(b):
-        note = _reason(reason)
+        note = clean_reason(reason)
         if b["status"] == "reversed":
             return "duplicate", "重复冲正"
         if b["status"] != "posted":

@@ -97,6 +97,21 @@ async function run() {
       await page.goto(src);
       await page.getByText("渠道结算", { exact: true }).first().waitFor();
       if (live) await snap("home");
+      else {
+        const csp = await page
+          .locator('meta[http-equiv="Content-Security-Policy"]')
+          .getAttribute("content");
+        assert.match(csp, /connect-src 'none'/);
+      }
+      await page
+        .getByLabel("询问本批次")
+        .fill("查一下 RL-0604 的发票税额是否与申报一致？");
+      await click("发送问题");
+      await page
+        .locator(".response")
+        .getByText(/与当前可查范围不符/)
+        .waitFor();
+      assert.equal(await page.locator(".evidence-chips button").count(), 0);
       await page.setViewportSize({ width: 390, height: 844 });
       if (live) await snap("mobile");
       await page.setViewportSize({ width: 1280, height: 840 });
@@ -431,6 +446,11 @@ async function run() {
         .getByRole("button", { name: "切换为复核人" })
         .click();
       await click("退回");
+      await page.locator("textarea").fill("示例\n退回");
+      await page.getByText(/请勿换行/).waitFor();
+      assert.ok(
+        await page.getByRole("button", { name: "退回修改" }).isDisabled(),
+      );
       await page.locator("textarea").fill("示例退回");
       await click("退回修改");
       await page.locator(".pagebar .pill.draft").waitFor();
@@ -444,6 +464,15 @@ async function run() {
         await click("票税核对");
         await page.getByLabel("核查批次").selectOption("RL-0604");
         await filing.getByText("模拟回执 · SIM-RL-0604-V2").waitFor();
+        const stale = await ctx.newPage();
+        stale.setDefaultTimeout(7500);
+        async function loadEvidence() {
+          await stale.goto(src);
+          await stale.getByLabel("切换结算批次").selectOption("RL-0604");
+          await stale.getByRole("button", { name: "06 / 05" }).click();
+        }
+        await loadEvidence();
+        await stale.getByRole("button", { name: "票据 FP-604-A" }).waitFor();
         const other = await ctx.newPage();
         await other.goto(src);
         await other.getByRole("button", { name: "导入 CSV" }).click();
@@ -464,6 +493,23 @@ async function run() {
         await other.getByRole("button", { name: "校验并导入" }).click();
         assert.equal((await imported).status(), 200);
         await other.close();
+        const staleAsk = stale.waitForResponse((r) => r.url().endsWith("/ask"));
+        const askInvoice = stale.getByRole("button", {
+          name: "发票税额和申报一致吗？",
+        });
+        await askInvoice.click();
+        assert.equal((await staleAsk).status(), 409);
+        await stale.getByText(/批次单据已变更/).waitFor();
+        assert.equal(await stale.locator(".response").count(), 0);
+        await loadEvidence();
+        await askInvoice.click();
+        await stale.locator(".evidence-chips").getByText("FP-604-B").click();
+        await stale
+          .locator("dialog")
+          .getByText("FP-604-B", { exact: true })
+          .first()
+          .waitFor();
+        await stale.close();
         await click("刷新版本");
         await filing.getByText("票据已变更，旧版仅供查阅").waitFor();
         assert.equal(

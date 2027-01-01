@@ -31,7 +31,7 @@ def export():
     template = (samples/"import.csv").read_text(encoding="utf-8")
     topup = (samples/"topup.csv").read_text(encoding="utf-8")
     questions = {"fee":"手续费怎么算", "balance":"差额", "invoice":"票税", "report":"报告",
-                 "deny":"审批", "clarify":"请问"}
+                 "deny":"审批", "clarify":"请问", "scope":"核对批次 RL-9999 的回单"}
     answers, journals = {}, {}
     with closing(ledger.connect()) as db:
         ledger.seed(db)
@@ -62,7 +62,8 @@ def export():
         "seed": build_periods(seed), "extra": build_periods(seed+extra),
         "filled": build_periods(with_topup), "both": build_periods(with_topup+extra),
     }
-    return dict(route_patterns=agent.ROUTE_PATTERNS, periods=periods, seed=seed, extra=extra, filled=filled, answers=answers,
+    return dict(route_patterns=agent.ROUTE_PATTERNS, scope_patterns=agent.SCOPE_PATTERNS,
+                periods=periods, seed=seed, extra=extra, filled=filled, answers=answers,
                 journals=journals, template=template, topup=topup)
 
 

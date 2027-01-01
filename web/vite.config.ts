@@ -42,6 +42,18 @@ export default defineConfig(({ mode }) => {
         transformIndexHtml: {
           order: "post",
           handler(html) {
+            if (preview) {
+              const policy =
+                "default-src 'none'; connect-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'";
+              if (!html.includes("<head>"))
+                throw new Error("Missing offline document head");
+              html = html.replace(
+                "<head>",
+                '<head>\n    <meta http-equiv="Content-Security-Policy" content="' +
+                  policy +
+                  '">',
+              );
+            }
             return html.replace(
               "</html>",
               () => "<!--\n" + notice + "-->\n</html>",
