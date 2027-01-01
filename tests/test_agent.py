@@ -71,7 +71,7 @@ class InvestigationTests(unittest.TestCase):
     def test_separate_dates_and_sample_ids_from_amounts(self):
         with patch.dict(os.environ, RL_AGENT="rules"):
             for ref in ("2026-06-01", "BK-0601-02", "RL-0531"):
-                self.assertEqual(self.ask(ref + " 1260元到账了吗")["tools"], ["get_bill", "list_receipts"])
+                self.assertEqual(self.ask(ref + " 1260元到账了吗", "2026-06-01")["tools"], ["get_bill", "list_receipts"])
                 self.assertIn("敏感信息", self.ask(ref + " " + "0" * 11)["answer"])
 
     def test_sensitive_questions_are_refused_without_model_calls(self):

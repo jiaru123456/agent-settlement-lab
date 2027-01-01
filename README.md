@@ -1,6 +1,6 @@
 # 出行结算实验室 · Agent Settlement Lab
 
-[打开工作台](https://jiaru123456.github.io/agent-settlement-lab/) · [月结报表](https://jiaru123456.github.io/agent-settlement-lab/#period) · [票税核对](https://jiaru123456.github.io/agent-settlement-lab/#tax) · [Agent 评测](https://jiaru123456.github.io/agent-settlement-lab/#evaluation) · [配套网关](https://github.com/jiaru123456/agent-stream-gateway)
+[打开工作台](https://jiaru123456.github.io/agent-settlement-lab/) · [月结报表](https://jiaru123456.github.io/agent-settlement-lab/#period) · [票税核对](https://jiaru123456.github.io/agent-settlement-lab/#tax) · [Agent 评测](https://jiaru123456.github.io/agent-settlement-lab/#evaluation) · [配套网关](https://github.com/jiaru123456/agent-stream-gateway) · [v0.4.1 验收记录](docs/verification.md)
 
 **两张银行回单都是 1,260 元，引用错了商户，调查结论还能通过吗？** 在这里，金额正确只满足一项要求。系统还会检查回单归属、证据截止日和工具调用，账务变更另需制单与复核。
 
@@ -51,7 +51,7 @@ pnpm --dir web build
 python server.py
 ```
 
-**连通两个作品**　先停止单独启动的后端。将已信任的 Agent Stream Gateway v0.2.1-alpha.3 源码放在同级目录，按其说明安装依赖并构建。启动器接收网关目录，调用原版服务并注入仅本机运行的合成上游。此模式禁用控制台的通用模型探测，请从工作台发起调查。
+**连通两个作品**　先停止单独启动的后端。将已信任的 Agent Stream Gateway v0.2.1-alpha.4 源码放在同级目录，按其说明安装依赖并构建。启动器接收网关目录，调用原版服务并注入仅本机运行的合成上游。此模式禁用控制台的通用模型探测，请从工作台发起调查。
 
 ```sh
 python scripts/start_pair.py ../agent-stream-gateway

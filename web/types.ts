@@ -54,6 +54,7 @@ export type Batch = {
   preparer: string;
   reviewer: string | null;
   revision: number;
+  evidence_version?: string;
   selected_receipts: string[];
   selected_invoice: string | null;
   declared_tax: number;

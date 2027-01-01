@@ -60,7 +60,17 @@ export function Investigator({
       const result = await request<Answer>(pathFor(batch, "ask"), {
         as_of: day,
         question,
+        evidence_version: batch.evidence_version,
       });
+      const visible = new Set([
+        batch.id,
+        ...batch.receipts
+          .filter((r) => r.eligible && r.booked_on <= day)
+          .map((r) => r.id),
+        ...batch.invoices.filter((i) => i.issued_on <= day).map((i) => i.id),
+      ]);
+      if (result.evidence.some((id) => !visible.has(id)))
+        throw new Error("调查引用与当前单据不符，请刷新账套后重新调查。");
       setAnswer(result);
       setQuestion("");
     } catch (e) {

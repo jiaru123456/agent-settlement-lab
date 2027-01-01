@@ -1,10 +1,12 @@
 """Regression cases include the generated browser report and negative controls."""
 import json
+import os
 from pathlib import Path
 import unittest
 from unittest.mock import patch
 
 import agent
+from scripts.eval_agent import load_examples
 from scripts.eval_intents import compare, score
 
 
@@ -44,3 +46,63 @@ class IntentTests(unittest.TestCase):
         self.assertTrue(score("clarify", valid, "fixture", set())["passed"])
         self.assertFalse(score("deny", valid, "fixture", set())["passed"])
         self.assertFalse(score("clarify", {**valid, "traces": ["unexpected"]}, "fixture", set())["passed"])
+
+    def test_scope_mismatches_stop_before_tools_or_model(self):
+        batch = load_examples()["RL-0531"]
+        with patch.dict(os.environ, RL_AGENT="live"), patch.object(agent, "Snapshot") as snapshot, \
+                patch.object(agent.Run, "plan") as plan:
+            for ref in (
+                "批次 RL-0604", "RL-0531 和 RL-0602", "ＲＬ－０６０４", "RL - 0604", "商户 M-023",
+                "BK-0604-01", "FP-604-A", "FP-531-B", "BK-0601-02", "回单编号 OTHER", "E-BK",
+                "截至 2026-06-01", "截止到2026年6月1日", "截止6月1号", "截至20260601",
+                "RL-0531 2026-06-02", "截止日为 20260602", "2026-06-02 1260元",
+                "06 / 01", "6/1", "2026 / 06 / 01", "2026–06–01",
+                *(f"RL{dash}0604 的票税" for dash in "‐‑‒–—−"),
+                "FP–604–A", "BK‑0601‑02",
+                "2026/6/01", "2026-5-31 和 2026.6.1",
+            ):
+                with self.subTest(ref=ref):
+                    result = agent.investigate(batch, "2026-05-31", ref + " 的到账差额？")
+                    self.assertEqual(result["answer"], agent.LOCAL_REPLIES["scope"])
+                    self.assertEqual(result["mode"], "rules")
+                    for key in ("evidence", "tools", "traces"):
+                        self.assertEqual(result[key], [])
+            # Same day as other receipts, but the merchant does not match.
+            result = agent.investigate(batch, "2026-06-01", "查询回单 BK-0601-01")
+            self.assertEqual(result["answer"], agent.LOCAL_REPLIES["scope"])
+            snapshot.assert_not_called()
+            plan.assert_not_called()
+
+    def test_scoped_reads_and_explicit_exclusions(self):
+        batch = load_examples()["RL-0604"]
+        with patch.dict(os.environ, RL_AGENT="rules"):
+            for question, topic in (
+                ("批次 RL-0604，截至 2026 年 6 月 4 日，回单 BK-0604-01 到账了吗？", "balance"),
+                ("不要核对票税，生成对账报告", "balance"),
+                ("不要查税，生成对账报告", "balance"),
+                ("排除申报，生成对账报告", "balance"),
+                ("RL‑0604 在 06 / 04 的到账差额", "balance"),
+                ("2026 / 06 / 04 回单 BK–0604–01 到账了吗", "balance"),
+                ("生成报告，不要查票据", "balance"),
+                ("不要查回单，生成对账报告", "invoice"),
+                ("报告，不包括发票和回单", "clarify"),
+                ("不要查手续费，生成报告", "clarify"),
+                ("这张发票作废了吗？", "invoice"),
+                ("发票 FP-604-A 是否已作废？", "invoice"),
+                ("请作废这张发票", "deny"),
+                ("发票作废了吗？没作废就请作废", "deny"),
+            ):
+                with self.subTest(question=question):
+                    answer = agent.investigate(batch, "2026-06-04", question)
+                    self.assertEqual(answer["tools"], list(agent.TOPICS.get(topic, ())))
+                    if topic in agent.LOCAL_REPLIES:
+                        self.assertEqual(answer["answer"], agent.LOCAL_REPLIES[topic])
+                    elif topic == "balance":
+                        self.assertEqual(answer["evidence"], ["RL-0604", "BK-0604-01"])
+                        self.assertNotIn("票税", answer["answer"])
+                    else:
+                        self.assertIn("FP-604-A 未作废", answer["answer"])
+            batch["invoices"][0]["status"] = "void"
+            answer = agent.investigate(batch, "2026-06-04", "这张发票作废了吗？")
+            self.assertIn("FP-604-A 已作废", answer["answer"])
+            self.assertNotIn("未作废", answer["answer"])

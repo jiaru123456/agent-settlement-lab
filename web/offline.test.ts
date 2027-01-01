@@ -57,3 +57,57 @@ test("Simulated import times include later evidence and do not rewrite the previ
     assert.ok(item.invoices.every((i) => i.issued_on <= date));
   }
 });
+
+test("Review and reversal retries never duplicate vouchers or accept unsafe reasons", async () => {
+  const id = "RL-0531";
+  const path = "/api/batches/" + id;
+  await login("preparer");
+  await request(path + "/submit", {
+    revision: 0,
+    receipt_ids: ["BK-0531-01", "BK-0601-02"],
+    invoice_id: "FP-531-B",
+  });
+  await login("reviewer");
+  const review = () => request(path + "/review", { revision: 1 });
+  const reverse = (reason: string) =>
+    request(path + "/reverse", { revision: 1, reason });
+  const before = await getBatch(id);
+  for (const reason of [
+    "  ",
+    "示例\n说明",
+    "复\u200b查",
+    "demo@example.invalid",
+    "ａｐｉ　ｋｅｙ",
+    "长".repeat(161),
+  ]) {
+    await assert.rejects(
+      request(path + "/reject", { revision: 1, reason }),
+      /可见字符|敏感/,
+    );
+  }
+  assert.deepEqual(await getBatch(id), before);
+  await review();
+  const posted = await getBatch(id);
+  assert.equal(posted.vouchers.length, 2);
+  await assert.rejects(request(path + "/review", { revision: 2 }));
+  await login("preparer");
+  await assert.rejects(review());
+  await login("reviewer");
+  await review();
+  const retry = await getBatch(id);
+  assert.equal(retry.audit.at(-1)?.outcome, "duplicate");
+  assert.deepEqual(retry.vouchers, posted.vouchers);
+  const safe = " 验".repeat(80);
+  await reverse(safe);
+  const reversed = await getBatch(id);
+  assert.equal(reversed.audit.at(-1)?.reason, safe.trim());
+  assert.equal(reversed.vouchers.length, 4);
+  await assert.rejects(reverse("demo@example.invalid"), /敏感/);
+  await assert.rejects(
+    request(path + "/reverse", { revision: 2, reason: "核查" }),
+  );
+  await reverse(safe);
+  const final = await getBatch(id);
+  assert.equal(final.audit.at(-1)?.outcome, "duplicate");
+  assert.deepEqual(final.vouchers, reversed.vouchers);
+});

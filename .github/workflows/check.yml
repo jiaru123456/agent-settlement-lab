@@ -47,13 +47,15 @@ jobs:
       - run: python scripts/snapshots.py && git diff --exit-code -- web/snapshots.json web/intent-report.json
       - run: python scripts/notices.py && git diff --exit-code -- THIRD-PARTY-NOTICES.txt
       - run: pnpm --dir web build && pnpm --dir web offline
+      - name: Verify published offline page matches build
+        run: cmp docs/index.html web/preview/index.html
       - run: npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts playwright@1.62.1
       - run: NODE_PATH="$RUNNER_TEMP/browser/node_modules" CHROME_BIN="$(command -v google-chrome)" node scripts/ui_smoke.cjs
       - name: Check out the tested gateway revision
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: jiaru123456/agent-stream-gateway
-          ref: da025791410f4a4d570ecae22810ce50f3ae75f2
+          ref: c32ae8c716524f6abaf4e50698cf90c0d2fce184
           path: .ci-gateway
           persist-credentials: false
       - name: Build and test gateway

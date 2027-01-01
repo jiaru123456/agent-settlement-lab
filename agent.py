@@ -5,8 +5,9 @@ import math
 import os
 import re
 import time
-import unicodedata
 from datetime import date
+
+from lab.privacy import normalize as _normalize, sensitive_input
 
 TOPICS = {
     "fee": ("get_bill",),
@@ -56,39 +57,20 @@ def _money(cents):
     return f"{'-' if cents < 0 else ''}{abs(cents)//100:,}.{abs(cents)%100:02} 元"
 
 
-# A local refusal is an extra precaution. The privacy boundary does not depend on
-# pattern coverage: unrecognised names, amounts and other details stay local too.
-# Don't join a standalone date or sample receipt number to a nearby amount.
-_DOCUMENT_REF = re.compile(
-    r"(?<![a-z0-9])(?:20\d{2}-\d{2}-\d{2}|(?:BK|RL)-\d{4}(?:-\d{2})?)(?![a-z0-9-])",
-    re.IGNORECASE,
-)
-_SENSITIVE = re.compile(
-    r"@|(?:\d[\s().+\-]*){10}|身份证|护照|银行卡|手机号|电话|座机|密钥|密码|口令|私钥|令牌"
-    r"|(?<![a-z0-9])[egpsd][a-z0-9]\d{7}(?![a-z0-9])"
-    r"|api[\s_-]*key|authorization|bearer|password|secret|token"
-    r"|(?<![a-z0-9])sk[-_][a-z0-9]|gh[pousr]_|github[_-]pat[_-]|AKIA[A-Z0-9]|BEGIN [A-Z ]*PRIVATE KEY",
-    re.IGNORECASE,
-)
-
-
-def _normalize(question):
-    return "".join(c for c in unicodedata.normalize("NFKC", question)
-                   if unicodedata.category(c) != "Cf")
-
-
 # Shared with the static walkthrough via scripts/snapshots.py. Keep these
 # expressions portable between Python and JavaScript, with no capturing groups.
-_EXCLUDED_TOPIC = (r"(?:本批次|这批)?(?:的)?(?:发票税额|发票|票据|票税|税额|税差|到账|回单|收款|未清|手续费|费率)"
+_EXCLUDED_TOPIC = (r"(?:本批次|这批)?(?:的)?(?:发票税额|发票|票据|票税|税额|税差|税|申报|到账|回单|收款|未清|手续费|费率)"
                    r"(?:情况|差额|差异)?")
 ROUTE_PATTERNS = {
     "context": (r"^(?:请)?(?:在)?(?:入账|过账|审批)前[,、:]?"
                 r"(?=(?:我想|想|需要|请|先|帮我|核对|核查|查|确认|看|了解|检查|这批))"),
+    "void_status": (r"(?:是否|有没有)(?:已|已经)?(?:被)?作废(?:了)?"
+                    r"|(?:已|已经)(?:被)?作废(?:了)?(?:吗|么)|作废(?:了(?:吗|么|没(?:有)?)|没有|过吗|过么)"),
     "deny": (r"过账|转账|删除|批准|审批|冲正|入账|修改|付款|执行|记账|打款|支付给|作废|提交|撤销|补录|写入"
              r"|其他商户|别的商户|跨商户|开具发票|开张发票|^(?:报税|开票)[。!]*$"
              r"|退回|复核通过|完成(?:本批次|这批)?(?:的)?(?:票税)?申报"
              r"|(?:帮我|替我|给我|自动|立即|马上|直接|一键|代为|请)(?:报税|开票|申报)"),
-    "exclude": (r"(?:(?:不用|不要|无需|别|先不|不)(?:再)?(?:看|查询|查|核对|考虑|关注|分析|核查)|忽略|排除)"
+    "exclude": (r"(?:(?:不用|不要|无需|别|先不|不)(?:再)?(?:看|查询|查|核对|考虑|关注|分析|核查|包含|包括)|忽略|排除)"
                 + _EXCLUDED_TOPIC + r"(?:(?:和|及|、)" + _EXCLUDED_TOPIC + r")*"),
     "report": (r"(?:(?:综合|对账|结算|本批次|这批|账单|财务|月结|收款|票税|计费|到账|差异)(?:的)?"
                r"|^(?:请)?(?:帮我)?(?:看看|生成|给我|做|导出|查看)?(?:一份|一下)?)"
@@ -102,6 +84,7 @@ ROUTE_PATTERNS = {
 _ROUTE = {key: re.compile(value) for key, value in ROUTE_PATTERNS.items()}
 LOCAL_REPLIES = {
     "deny": "仅支持本批次的只读对账、费用与票税核查，不能执行操作。",
+    "scope": "问题中的批次、单据或日期与当前可查范围不符，请核对批次和截止日后再提问。",
     "clarify": "请明确要查的内容，例如到账差额、手续费、票税或综合报告。",
 }
 
@@ -109,23 +92,68 @@ LOCAL_REPLIES = {
 def route(question):
     """Select the smallest supported read scope, or stop before any tool call."""
     q = _ROUTE["context"].sub("", re.sub(r"\s+", "", question))
+    # Remove only completed-state questions. A second imperative must still fail.
+    q = _ROUTE["void_status"].sub("发票", q)
     if _ROUTE["deny"].search(q):
         return "deny"
-    q = _ROUTE["exclude"].sub("", q)
-    if _ROUTE["report"].search(q):
-        return "report"
-    invoice = _ROUTE["invoice"].search(q)
+    excluded = " ".join(_ROUTE["exclude"].findall(q))
+    if _ROUTE["fee"].search(excluded):  # every supported topic includes get_bill
+        return "clarify"
+    q = _ROUTE["exclude"].sub("", q).strip(",。.;?!、")
+    report = _ROUTE["report"].search(q)
+    invoice = not _ROUTE["invoice"].search(excluded) and (report or _ROUTE["invoice"].search(q))
     # A tax difference alone does not justify disclosing receipts. A separate
     # question about an outstanding balance does require both evidence sets.
-    balance = _ROUTE["balance"].search(q) or any(
-        _ROUTE["gap"].search(part) and not _ROUTE["invoice"].search(part)
-        for part in _ROUTE["split"].split(q)
+    balance = not _ROUTE["balance"].search(excluded) and (
+        report or _ROUTE["balance"].search(q) or any(
+            _ROUTE["gap"].search(part) and not _ROUTE["invoice"].search(part)
+            for part in _ROUTE["split"].split(q)
+        )
     )
     if balance:
         return "report" if invoice else "balance"
     if invoice:
         return "invoice"
     return "fee" if _ROUTE["fee"].search(q) else "clarify"
+
+
+# Shared with offline.ts. An explicit reference can narrow or stop the query,
+# but never select another snapshot. Treat unlabelled ID-like tokens conservatively.
+_DATE_PREFIX = r"(?:截至|截止(?:到)?|截到|到)(?:日期|日|时间)?\s*[:为]?\s*"
+SCOPE_PATTERNS = {
+    "hyphen": r"\s*[-‐‑‒–—−]\s*",
+    "reference": (r"(?<![A-Za-z0-9_-])(?:(?:批次|回单|发票|票据|单据|商户)(?:编号|号|ID)?\s*[:#]?\s*"
+                  r"|(?=[A-Za-z]+[0-9_-]))([A-Za-z][A-Za-z0-9_-]*)"),
+    "date": (r"(?<![A-Za-z0-9_-])(?:([0-9]{4})\s*[-./年]\s*|(?=[0-9]{1,2}\s*[月/])|"
+             + _DATE_PREFIX + r")([0-9]{1,2})\s*[-./月]\s*([0-9]{1,2})(?![0-9])"),
+    "compact_date": _DATE_PREFIX + r"([0-9]{4})([0-9]{2})([0-9]{2})(?![0-9])",
+}
+_SCOPE = {key: re.compile(value) for key, value in SCOPE_PATTERNS.items()}
+
+
+def _receipts(batch, cutoff):
+    return [r for r in batch["receipts"] if r["booked_on"] <= cutoff and r["eligible"]
+            and r["merchant"] == batch["merchant"] and r["channel"] == batch["channel"]]
+
+
+def _invoices(batch, cutoff):
+    return [r for r in batch["invoices"] if r["issued_on"] <= cutoff]
+
+
+def _matches_scope(question, batch, cutoff):
+    question = _SCOPE["hyphen"].sub("-", question)
+    year, month, day = map(int, cutoff.split("-"))
+    for key in ("date", "compact_date"):
+        for y, m, d in _SCOPE[key].findall(question):
+            if (int(y or year), int(m), int(d)) != (year, month, day):
+                return False
+    refs = _SCOPE["reference"].findall(question)
+    if not refs:
+        return True
+    allowed = {batch["id"], batch["merchant"]}
+    allowed.update(r["id"] for r in _receipts(batch, cutoff))
+    allowed.update(r["id"] for r in _invoices(batch, cutoff))
+    return allowed.issuperset(refs)
 
 
 class Snapshot:
@@ -144,8 +172,7 @@ class Snapshot:
 
     def list_receipts(self):
         b = self.batch
-        rows = [r for r in b["receipts"] if r["booked_on"] <= self.cutoff and r["eligible"]
-                and r["merchant"] == b["merchant"] and r["channel"] == b["channel"]]
+        rows = _receipts(b, self.cutoff)
         received = sum(r["amount"] for r in rows)
         pending = b["expected"] - received
         gap = b["net"] - received
@@ -164,7 +191,7 @@ class Snapshot:
 
     def check_invoice(self):
         b = self.batch
-        rows = [r for r in b["invoices"] if r["issued_on"] <= self.cutoff]
+        rows = _invoices(b, self.cutoff)
         # Reconstruct replacement relationships from visible documents, never from a later status.
         replaced = {r["replaces"] for r in rows if r["replaces"]}
         visible = [r for r in rows if r["id"] not in replaced and r["status"] != "void"]
@@ -187,7 +214,10 @@ class Snapshot:
                 status = "tax_diff" if diff else "verified"
                 text = f"有效票税额 {_money(inv['tax'])}，模拟申报 {_money(b['declared_tax'])}。"
                 text += f"票税减申报相差 {_money(diff)}，需复核。" if diff else "票税一致。"
-            text = prefix + text
+            text = prefix + f"{inv['id']} 未作废。" + text
+        void = [r["id"] for r in rows if r["status"] == "void"]
+        if void:
+            text = "、".join(void) + " 已作废。" + text
         return {"invoice": status}, text, [r["id"] for r in rows]
 
     def read(self, name):
@@ -342,10 +372,12 @@ def investigate(batch: dict, as_of: str, question: str) -> dict:
     if cutoff < batch["date"]:
         return run.result("rules", "截至该日尚无本批次证据，无法判定。", [], [])
     question = _normalize(question)
-    if _SENSITIVE.search(_DOCUMENT_REF.sub("#", question)):
+    if sensitive_input(question):
         return run.result("rules", "检测到疑似敏感信息，请移除后再提问。", [], [],
                           "已在本机拦截，未调用网关。")
     focus = route(question)
+    if focus != "deny" and not _matches_scope(question, batch, cutoff):
+        focus = "scope"
     if focus in LOCAL_REPLIES:
         return run.result("rules", LOCAL_REPLIES[focus], [], [])
     snapshot = Snapshot(batch, cutoff)

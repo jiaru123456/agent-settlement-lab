@@ -75,6 +75,20 @@ class WebTests(unittest.TestCase):
             self.assertEqual(len(result["vouchers"]), 4)
             self.assertEqual(result["status"], "reversed")
 
+    def test_reasons_validate_before_audit(self):
+        self.send("submit", self.p, SELECTION)
+        for action in ("reject", "reverse"):
+            if action == "reverse":
+                self.send("review", self.r, {"revision": 1})
+            before = self.client.get("/api/batches", headers=self.r).json()[0]
+            for note in ("", "   ", "两行\n说明", "示例\r", "复\u200b查",
+                         "长"*161, "demo@example.invalid", "ａｐｉ　ｋｅｙ"):
+                reply = self.send(action, self.r, {"revision": 1, "reason": note}, 422)
+                self.assertEqual(reply, {"detail": "请求字段、长度或数据类型有误"})
+            self.assertEqual(self.client.get("/api/batches", headers=self.r).json()[0], before)
+        result = self.send("reverse", self.r, {"revision": 1, "reason": " 验"*80})[0]
+        self.assertEqual(result["audit"][-1]["reason"], (" 验"*80).strip())
+
     def test_stale_review(self):
         self.send("submit", self.p, SELECTION)
         self.send("reject", self.r, {"revision":1,"reason":"复查金额"})

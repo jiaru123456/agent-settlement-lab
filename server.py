@@ -7,6 +7,7 @@ import re
 import secrets
 import sqlite3
 from contextlib import closing, contextmanager
+from hashlib import sha256
 from time import perf_counter
 from typing import Annotated, Literal
 
@@ -15,7 +16,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 import agent
 from lab import filings, ledger
@@ -53,7 +54,15 @@ class Decision(Payload):
 
 
 class Reason(Decision):
-    reason: str = Field(pattern=r"\S", min_length=1, max_length=160)
+    reason: str = Field(min_length=1, max_length=160)
+
+    @field_validator("reason")
+    @classmethod
+    def check_reason(cls, text):
+        try:
+            return ledger.clean_reason(text)
+        except ledger.Rejected as exc:
+            raise ValueError(str(exc)) from exc
 
 
 class FilingAction(Payload):
@@ -66,6 +75,21 @@ class FilingAction(Payload):
 class Investigation(Payload):
     as_of: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
     question: str = Field(pattern=r"\S", min_length=1, max_length=400)
+    evidence_version: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+
+def evidence_version(batch):
+    # Draft supplements do not advance the submission revision. Bind investigations
+    # only to the ordered evidence and bill, independently of audit/approval activity.
+    fields = ("id", "date", "merchant", "channel", "paid", "refunded", "fee_bps",
+              "rule_version", "net", "fee", "expected", "declared_tax", "receipts", "invoices")
+    data = json.dumps({k: batch[k] for k in fields}, sort_keys=True, separators=(",", ":"))
+    return sha256(data.encode()).hexdigest()
+
+
+def check_evidence(batch, version):
+    if version is not None and version != evidence_version(batch):
+        raise HTTPException(409, "批次单据已变更，请刷新账套后重新调查。")
 
 
 def unique_fields(pairs):
@@ -188,7 +212,10 @@ def create_app(settings=None):
 
     def snapshot():
         with connection() as db:
-            return ledger.list_batches(db)
+            batches = ledger.list_batches(db)
+        for batch in batches:
+            batch["evidence_version"] = evidence_version(batch)
+        return batches
 
     @app.get("/healthz")
     def health():
@@ -289,6 +316,7 @@ def create_app(settings=None):
             raise HTTPException(422, "截止日期无效") from None
         with connection() as db:
             batch = ledger.get_batch(db, batch_id)
+        check_evidence(batch, body.evidence_version)
         if settings.demo and agent.mode() == "live":
             raise HTTPException(403, "免口令演示不能接入真实上游")
         if body.as_of < batch["date"]:
@@ -300,13 +328,18 @@ def create_app(settings=None):
             result = agent.investigate(batch, body.as_of, body.question)
         finally:
             state.agent_slots.release()
-        state.agent_result(result["mode"], request.state.rid)
-        with connection() as db:
+        # Do not hold a database lock during model calls. Recheck atomically
+        # with recording the investigation in case a supplement arrived meanwhile.
+        with connection() as db, db:
+            if body.evidence_version is not None:
+                db.execute("BEGIN IMMEDIATE")
+                check_evidence(ledger.get_batch(db, batch_id), body.evidence_version)
             db.execute("""INSERT INTO investigations(id,batch,actor,as_of,mode,elapsed_ms,
                 tokens,cost,evidence,tools,traces) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                 (request.state.rid, batch_id, actor, body.as_of, result["mode"],
                  result["elapsed_ms"], result["tokens"], result["cost"],
                  *(json.dumps(result[k]) for k in ("evidence", "tools", "traces"))))
+        state.agent_result(result["mode"], request.state.rid)
         return result
 
     dist = ROOT/"web/dist"
