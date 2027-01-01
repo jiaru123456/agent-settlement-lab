@@ -1,5 +1,13 @@
 name: verify
-on: [workflow_dispatch]
+on:
+  push:
+    branches: [main, 'dev_*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -29,24 +37,58 @@ jobs:
         env:
           RL_TEST_PG_DSN: postgresql://postgres:ci-local-only@localhost:5432/reports
       - run: python scripts/eval_agent.py
+      - run: python scripts/eval_intents.py
       - run: python scripts/bench.py
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
       - run: npm install -g pnpm@11.25.0
       - run: pnpm --dir web install --frozen-lockfile --ignore-scripts
-      - run: python scripts/snapshots.py && git diff --exit-code -- web/snapshots.json
+      - run: python scripts/snapshots.py && git diff --exit-code -- web/snapshots.json web/intent-report.json
       - run: python scripts/notices.py && git diff --exit-code -- THIRD-PARTY-NOTICES.txt
       - run: pnpm --dir web build && pnpm --dir web offline
       - run: npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts playwright@1.62.1
       - run: NODE_PATH="$RUNNER_TEMP/browser/node_modules" CHROME_BIN="$(command -v google-chrome)" node scripts/ui_smoke.cjs
+      - name: Check out the tested gateway revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: jiaru123456/agent-stream-gateway
+          ref: da025791410f4a4d570ecae22810ce50f3ae75f2
+          path: .ci-gateway
+          persist-credentials: false
+      - name: Build and test gateway
+        working-directory: .ci-gateway
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm run check
+          pnpm run smoke
+      - name: Check trace parity, agent evaluations and browser with synthetic upstream
+        run: NODE_PATH="$RUNNER_TEMP/browser/node_modules" CHROME_BIN="$(command -v google-chrome)" python scripts/verify_pair.py .ci-gateway
       - run: docker build --target app -t agent-settlement-lab:check .
       - name: Check container startup with temporary credentials
         run: |
-          docker run -d --name rlcheck -p 127.0.0.1:8765:8765 -e RL_PREPARER_PASSWORD="$(openssl rand -hex 18)" -e RL_REVIEWER_PASSWORD="$(openssl rand -hex 18)" agent-settlement-lab:check
-          curl --fail --retry 8 --retry-connrefused http://127.0.0.1:8765/healthz
-          curl --fail http://127.0.0.1:8765/api/config | grep '"demo":false'
-          docker stop rlcheck
+          cid=$(docker run -d --health-interval=2s --health-retries=15 -p 127.0.0.1:8765:8765 \
+            -e RL_PREPARER_PASSWORD="$(openssl rand -hex 18)" \
+            -e RL_REVIEWER_PASSWORD="$(openssl rand -hex 18)" agent-settlement-lab:check)
+          trap 'docker rm -f "$cid" >/dev/null' EXIT
+          # A published port may reset connections until the application has bound its socket.
+          for attempt in {1..40}; do
+            state=$(docker inspect --format '{{.State.Status}}/{{.State.Health.Status}}' "$cid")
+            case "$state" in
+              running/healthy) break ;;
+              running/starting) sleep 1 ;;
+              *) break ;;
+            esac
+          done
+          if [[ "$state" != running/healthy ]]; then
+            echo "Container did not become ready ($state)"
+            docker logs --tail 20 "$cid"
+            exit 1
+          fi
+          base=http://127.0.0.1:8765
+          curl -fsS --max-time 5 "$base/healthz"
+          curl -fsS --max-time 5 "$base/api/config" | grep -F '"demo":false'
+          test "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "$base/api/batches")" = 401
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: agent-settlement-lab-preview

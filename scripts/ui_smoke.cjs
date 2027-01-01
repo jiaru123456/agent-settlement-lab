@@ -7,9 +7,9 @@ const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const { once } = require("node:events");
+const { createInterface } = require("node:readline");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agent-settlement-lab-ui-"));
 const offline = pathToFileURL(path.resolve("web/preview/index.html")).href;
-const server = "http://127.0.0.1:18765/";
 async function run() {
   const notices = fs
     .readFileSync("THIRD-PARTY-NOTICES.txt", "utf8")
@@ -28,7 +28,7 @@ async function run() {
     RL_AGENT: through ? "fixture" : "rules",
     RL_BIND: "127.0.0.1",
     RL_DB: tmp + "/test.sqlite3",
-    RL_PORT: "18765",
+    RL_PORT: "0",
     RL_PREPARER_PASSWORD: "",
     RL_REVIEWER_PASSWORD: "",
     RL_AUTH: "",
@@ -37,22 +37,25 @@ async function run() {
     env,
     stdio: ["ignore", "ignore", "pipe"],
   });
-  app.stderr.on("data", (s) => {
-    if (/ERR|fail/.test(String(s))) console.log("LOG", String(s));
+  // Port 0 lets the OS bind a free socket. Trust only this child's startup line.
+  let browser, server;
+  createInterface({ input: app.stderr }).on("line", (line) => {
+    const match = /Uvicorn running on (http:\/\/127\.0\.0\.1:\d+)/.exec(line);
+    if (match) server = match[1] + "/";
+    if (/ERR|fail/.test(line)) console.log("LOG", line);
   });
-  let browser;
+  const running = () =>
+    app.pid && app.exitCode == null && app.signalCode == null;
   try {
-    for (let i = 0; i < 80; i++) {
-      if (app.exitCode != null) throw Error("temp app failed");
-      if (
-        await fetch(server + "healthz")
-          .then((r) => r.ok)
-          .catch(() => false)
-      )
-        break;
+    await once(app, "spawn");
+    for (let i = 0; i < 80 && running() && !server; i++)
       await new Promise((resolve) => setTimeout(resolve, 150));
-    }
-    if (app.exitCode !== null) throw Error("temp app failed");
+    if (!running() || !server) throw Error("Temporary app did not start");
+    const health = await fetch(server + "healthz", {
+      redirect: "error",
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!health.ok) throw Error("Temporary app is not healthy");
     browser = await chromium.launch({
       executablePath: process.env.CHROME_BIN || undefined,
       headless: true,
@@ -270,6 +273,35 @@ async function run() {
       assert.match(worksheet, /214,214,2264,0,/);
       await exportText("导出明细", /票税核对.csv$/);
       await responsive("tax-trial");
+      const filing = page.getByRole("region", { name: "模拟申报与回执" });
+      await click("生成申报草稿");
+      await click("提交申报复核");
+      await click("切换为复核人复核");
+      await filing.getByLabel("申报退回原因").selectOption("amount");
+      await click("退回更正");
+      await filing.getByText(/退回意见 · 请复查调整金额/).waitFor();
+      await click("切换为制单人制单");
+      await click("新建更正版");
+      await click("提交申报复核");
+      await click("切换为复核人复核");
+      await click("通过并生成模拟回执");
+      await filing.getByText("模拟回执 · SIM-RL-0604-V2").waitFor();
+      await filing.locator("summary").click();
+      await filing.getByText(/V1 · 历史 · 已退回/).waitFor();
+      const receipt = await exportText("下载模拟回执", /模拟申报回执\.csv$/);
+      assert.match(
+        receipt,
+        /"SIM-RL-0604-V2","RL-0604",2,"FP-604-A",2050,214,2264/,
+      );
+      await responsive("filing");
+      await page.locator("button.switch").click();
+      await page.locator('button.switch[title="切换为复核人"]').waitFor();
+      await filing.getByText("模拟回执 · SIM-RL-0604-V2").waitFor();
+      await click("带入差额");
+      assert.equal(
+        await page.getByLabel("调整金额（元）").inputValue(),
+        "2.14",
+      );
       await page.getByLabel("核查批次").selectOption("RL-0531");
       await page
         .locator(".tax-evidence")
@@ -285,7 +317,15 @@ async function run() {
       const results = await exportText("导出结果", /评测.csv$/);
       assert.match(results, /BK-0601-02/);
       assert.match(results, /拒绝代替复核/);
+      const comparison = page.locator("details.ev-intents");
+      await comparison.locator("summary").click();
+      assert.equal(await comparison.locator("tbody tr").count(), 20);
+      assert.match(
+        await comparison.locator("summary").innerText(),
+        /当前规则 20\/20/,
+      );
       await responsive("evaluation");
+      await comparison.locator("summary").click();
       await click("模拟引用错单");
       await page.getByText("7 / 8 通过").waitFor();
       assert.equal(
@@ -400,6 +440,37 @@ async function run() {
       await page.locator(".pagebar .pill.submitted").waitFor();
       await page.locator("button.switch").click();
       await page.locator('button.switch[title="切换为制单人"]').waitFor();
+      if (live) {
+        await click("票税核对");
+        await page.getByLabel("核查批次").selectOption("RL-0604");
+        await filing.getByText("模拟回执 · SIM-RL-0604-V2").waitFor();
+        const other = await ctx.newPage();
+        await other.goto(src);
+        await other.getByRole("button", { name: "导入 CSV" }).click();
+        const header = fs
+          .readFileSync("samples/seed.csv", "utf8")
+          .split(/\r?\n/)[0];
+        await other.locator("input[type=file]").setInputFiles({
+          name: "replacement.csv",
+          mimeType: "text/csv",
+          buffer: Buffer.from(
+            header +
+              "\ninvoice,RL-0604,FP-604-B,2026-06-05,,,,,,,40000,2264,active,FP-604-A\n",
+          ),
+        });
+        const imported = other.waitForResponse((res) =>
+          res.url().endsWith("/api/import"),
+        );
+        await other.getByRole("button", { name: "校验并导入" }).click();
+        assert.equal((await imported).status(), 200);
+        await other.close();
+        await click("刷新版本");
+        await filing.getByText("票据已变更，旧版仅供查阅").waitFor();
+        assert.equal(
+          await filing.getByRole("button", { name: "下载模拟回执" }).count(),
+          0,
+        );
+      }
       await page.reload();
       if (live) {
         await page.locator('button.switch[title="切换为制单人"]').waitFor();
@@ -414,14 +485,22 @@ async function run() {
       await ctx.close();
     }
   } finally {
-    if (browser) await browser.close();
-    if (app.exitCode == null) {
-      app.kill("SIGTERM");
-      await once(app, "exit");
+    try {
+      if (browser) await browser.close();
+    } finally {
+      if (running()) {
+        const exited = once(app, "exit");
+        app.kill("SIGTERM");
+        const timer = setTimeout(() => app.kill("SIGKILL"), 6000).unref();
+        await exited;
+        clearTimeout(timer);
+      }
     }
   }
 }
-run().catch((e) => {
-  console.error(e);
-  process.exitCode = 1;
-});
+run()
+  .finally(() => fs.rmSync(tmp, { recursive: true, force: true }))
+  .catch((e) => {
+    console.error(e);
+    process.exitCode = 1;
+  });

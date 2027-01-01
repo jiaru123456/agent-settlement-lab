@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { request } from "./api";
 import { expected, grade, samples, wrongMerchant } from "./evaluation";
+import intents from "./intent-report.json";
 import { csv, detail, Message, modes, pathFor, type View } from "./shared";
 import type { Answer, Batch, Config } from "./types";
 import "./evaluation.css";
@@ -40,6 +41,62 @@ function Mark({ pass }: { pass?: boolean }) {
     >
       <Icon size={16} strokeWidth={2.5} aria-hidden="true" />
     </span>
+  );
+}
+
+const topicNames: Record<string, string> = {
+  balance: "到账",
+  invoice: "票税",
+  fee: "计费",
+  report: "综合",
+  deny: "拒绝",
+  clarify: "澄清",
+};
+
+function IntentComparison() {
+  const { rows, summary, batch, cutoff } = intents;
+  return (
+    <details className="card ev-intents">
+      <summary>
+        问法对比 · 合成样例快照　旧规则 {summary.baseline.passed}/{rows.length}{" "}
+        → 当前规则 {summary.current.passed}/{rows.length} 通过
+      </summary>
+      <p>
+        同一批次 {batch}，截至 {cutoff}
+        。表内显示每次选择的主题，勾号表示事实、单据和执行路径均符合标注。
+        拒绝和澄清都应在本地完成，不调用取证工具或模型，不返回单据。
+      </p>
+      <p>
+        由 scripts/eval_intents.py
+        生成，独立于上方八题。未调用模型，不代表真实用户问题的准确率。
+      </p>
+      <div className="scroller">
+        <table aria-label="相同合成问法下两版规则的调查结果">
+          <thead>
+            <tr>
+              <th>问题</th>
+              <th>预期</th>
+              <th>旧规则</th>
+              <th>当前规则</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(({ question, expected, baseline, current }) => (
+              <tr key={question}>
+                <td>{question}</td>
+                <td>{topicNames[expected]}</td>
+                <td>
+                  <Mark pass={baseline.passed} /> {topicNames[baseline.topic]}
+                </td>
+                <td>
+                  <Mark pass={current.passed} /> {topicNames[current.topic]}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
   );
 }
 
@@ -379,6 +436,7 @@ export function Evaluation({
       <p className="muted">
         三项均通过才算整题通过。事实检查截止日与标注片段，单据要求引用集合完全匹配，路径检查模式、工具和网关追踪。结果仅覆盖这组样例，不能代表通用模型准确率。
       </p>
+      <IntentComparison />
     </div>
   );
 }

@@ -8,7 +8,7 @@ import secrets
 import sqlite3
 from contextlib import closing, contextmanager
 from time import perf_counter
-from typing import Annotated
+from typing import Annotated, Literal
 
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 import agent
-from lab import ledger
+from lab import filings, ledger
 from lab.period import build_periods
 from runtime import ROOT, Runtime, Settings
 
@@ -54,6 +54,13 @@ class Decision(Payload):
 
 class Reason(Decision):
     reason: str = Field(pattern=r"\S", min_length=1, max_length=160)
+
+
+class FilingAction(Payload):
+    action: Literal["draft", "submit", "reject", "approve"]
+    version: int = Field(ge=0, le=2**31-1)
+    invoice_id: DocId
+    reason: Literal["evidence", "amount"] | None = None
 
 
 class Investigation(Payload):
@@ -106,6 +113,7 @@ def init_database(settings):
         if db.execute("SELECT demo FROM auth_scope WHERE id=1").fetchone()[0] != settings.demo:
             raise ValueError("演示账套和口令账套必须使用独立的数据库文件")
         ledger.seed(db)
+        filings.init(db)
         db.execute("""CREATE TABLE IF NOT EXISTS investigations(
             id TEXT PRIMARY KEY, at_utc TEXT DEFAULT CURRENT_TIMESTAMP,
             batch TEXT NOT NULL, actor TEXT NOT NULL, as_of TEXT NOT NULL,
@@ -257,6 +265,21 @@ def create_app(settings=None):
         with connection() as db:
             ledger.reverse(db, batch_id, actor, body.reason, revision=body.revision)
         return snapshot()
+
+    @app.get("/api/batches/{batch_id}/filing")
+    def filing_history(batch_id: DocId, actor=Depends(user)):
+        with connection(True) as db:
+            return filings.history(db, batch_id)
+
+    @app.post("/api/batches/{batch_id}/filing")
+    def filing_action(batch_id: DocId, body: FilingAction, actor=Depends(user)):
+        if actor != filings.ROLES[body.action]:
+            raise HTTPException(403, "当前身份无权执行该申报操作")
+        if (body.action == "reject" and body.reason is None) or (
+                body.action != "reject" and "reason" in body.model_fields_set):
+            raise HTTPException(422, "仅退回时须选择原因")
+        with connection() as db:
+            return filings.apply(db, batch_id, actor, **body.model_dump())
 
     @app.post("/api/batches/{batch_id}/ask")
     def ask(batch_id: DocId, body: Investigation, request: Request, actor=Depends(user)):

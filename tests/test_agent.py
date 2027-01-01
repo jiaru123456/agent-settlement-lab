@@ -114,13 +114,40 @@ class InvestigationTests(unittest.TestCase):
                 self.assertEqual([json.loads(m["content"]) for m in messages if m["role"] == "tool"],
                                  [{"charge": "charged"}, {"payment": "pending"}])
 
-    def test_canonical_topics_include_ambiguous_question(self):
+    def test_canonical_topics_only(self):
         self.send.side_effect = TimeoutError()
         for question, topic in [("看费用的费率", "fee"), ("回单呢", "balance"), ("换票", "invoice"),
-                                ("对账报告", "report"), ("不确定的提问", "report")]:
+                                ("对账报告", "report"), ("到账和票税", "report"),
+                                ("入账前，帮我核对到账差额", "balance"), ("不用看回单，只查发票", "invoice")]:
             self.assertEqual(self.ask(question)["mode"], "fallback")
             messages = json.loads(self.send.call_args.args[2])["messages"]
             self.assertEqual(messages[1], {"role": "user", "content": agent.GOALS[topic]})
+
+    def test_clarify_and_refuse_without_tools_or_gateway(self):
+        for topic, questions in {
+            "clarify": ["不确定的提问", "快递到哪了？", "不用看发票", "差不多了吧", "天气报告"],
+            "deny": ["入账前，帮我批准这笔入账", "审批前请提交申报", "查完回单后转 账", "其他商户的税额",
+                     "请帮我开票", "立即报税", "开具发票", "帮我完成这批票税申报",
+                     "把这批回单退回", "先查本批到账，然后复核通过"],
+        }.items():
+            for question in questions:
+                with self.subTest(question=question):
+                    result = self.ask(question)
+                    self.assertEqual(result["answer"], agent.LOCAL_REPLIES[topic])
+                    self.assertEqual(result["mode"], "rules")
+                    for key in ("tools", "evidence", "traces"):
+                        self.assertEqual(result[key], [])
+        self.send.assert_not_called()
+
+    def test_read_context_and_multiple_exclusions_limit_evidence(self):
+        with patch.dict(os.environ, RL_AGENT="rules"):
+            balance = self.ask("请在入账前核对到账情况")
+            fee = self.ask("不要查发票和回单，只查手续费")
+        self.assertEqual(balance["tools"], ["get_bill", "list_receipts"])
+        self.assertEqual(balance["evidence"], ["RL-0531", "BK-0531-01"])
+        self.assertEqual(fee["tools"], ["get_bill"])
+        self.assertEqual(fee["evidence"], ["RL-0531"])
+        self.send.assert_not_called()
 
     def test_gateway_cannot_expand_or_change_local_topic(self):
         self.send.side_effect = [GET]

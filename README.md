@@ -9,8 +9,8 @@
 ## 三步体验
 
 1. **核对跨月收款**　进入[月结报表](https://jiaru123456.github.io/agent-settlement-lab/#period)，切到 5 月查看未清 1,260 元。回到 6 月，选择“上期结转”，点批次核验实际回单。再回月报用“补收样例”给 RL-0604 补录 5,000 元，6 月未清归零，5 月期末保持不变。支持按渠道生成简报和导出当期明细。
-2. **准备人工复核**　即使回款已经结清，RL-0604 仍有 2.14 元票税差异。在该批次的对账页点“查看核对表”，票税页会选中 RL-0604。点“带入差额”，填写核查说明，导出含票号、原值、模拟调整和剩余差异的底稿。只做试算，原账套不变。
-3. **验证调查质量**　进入“Agent 评测”，运行 8 道样例。点“模拟引用错单”，观察同金额的错单如何使证据项失败，再还原结果。只有原始结果可导出。[查看评测口径](docs/evaluation.md)
+2. **准备人工复核**　即使回款已经结清，RL-0604 仍有 2.14 元票税差异。在该批次的对账页点“查看核对表”，票税页会选中 RL-0604。点“带入差额”，填写核查说明，导出含票号、原值、模拟调整和剩余差异的底稿。在[模拟申报与回执](docs/filings.md)中另按有效票全额更正。由复核人退回第一版，制单人核实后新建第二版，复核通过即可下载模拟回执。原账和月报保持不变。
+3. **验证调查质量**　进入“Agent 评测”，运行 8 道样例。点“模拟引用错单”，观察同金额的错单如何使证据项失败，再还原结果。只有原始结果可导出。展开“问法对比”，逐项查看 20 道合成问题的旧、新规则结果。[查看评测口径](docs/evaluation.md)
 
 ![月结报表与回款渠道](docs/month.png)
 
@@ -98,6 +98,7 @@ flowchart LR
 python -m pip install -r requirements-test.txt
 python -m unittest discover -v
 python scripts/eval_agent.py
+python scripts/eval_intents.py
 python scripts/bench.py
 python scripts/snapshots.py
 python scripts/notices.py
@@ -106,4 +107,4 @@ pnpm --dir web offline
 cp web/preview/index.html docs/index.html
 ```
 
-`python -m lab.demo` 仅使用标准库，可单独查看账务流程。完整验证可另外运行 PostgreSQL 集成测试、网关评测和浏览器回归。操作说明见[运行手册](docs/operations.md)。所有样例和测试均为合成数据，勿导入真实回单、个人信息或单位资料。
+`python -m lab.demo` 仅使用标准库，可单独查看账务流程。准备好两份前端、配套网关依赖和浏览器后，执行 `python scripts/verify_pair.py ../agent-stream-gateway`，在临时账套中核对追踪号、两组评测及浏览器操作。操作说明见[运行手册](docs/operations.md)。所有样例和测试均为合成数据，勿导入真实回单、个人信息或单位资料。

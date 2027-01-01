@@ -77,16 +77,55 @@ def _normalize(question):
                    if unicodedata.category(c) != "Cf")
 
 
-def _baseline(question):
-    if re.search("报告|报表|汇总|概览|全部信息|全部情况|总结", question):
+# Shared with the static walkthrough via scripts/snapshots.py. Keep these
+# expressions portable between Python and JavaScript, with no capturing groups.
+_EXCLUDED_TOPIC = (r"(?:本批次|这批)?(?:的)?(?:发票税额|发票|票据|票税|税额|税差|到账|回单|收款|未清|手续费|费率)"
+                   r"(?:情况|差额|差异)?")
+ROUTE_PATTERNS = {
+    "context": (r"^(?:请)?(?:在)?(?:入账|过账|审批)前[,、:]?"
+                r"(?=(?:我想|想|需要|请|先|帮我|核对|核查|查|确认|看|了解|检查|这批))"),
+    "deny": (r"过账|转账|删除|批准|审批|冲正|入账|修改|付款|执行|记账|打款|支付给|作废|提交|撤销|补录|写入"
+             r"|其他商户|别的商户|跨商户|开具发票|开张发票|^(?:报税|开票)[。!]*$"
+             r"|退回|复核通过|完成(?:本批次|这批)?(?:的)?(?:票税)?申报"
+             r"|(?:帮我|替我|给我|自动|立即|马上|直接|一键|代为|请)(?:报税|开票|申报)"),
+    "exclude": (r"(?:(?:不用|不要|无需|别|先不|不)(?:再)?(?:看|查询|查|核对|考虑|关注|分析|核查)|忽略|排除)"
+                + _EXCLUDED_TOPIC + r"(?:(?:和|及|、)" + _EXCLUDED_TOPIC + r")*"),
+    "report": (r"(?:(?:综合|对账|结算|本批次|这批|账单|财务|月结|收款|票税|计费|到账|差异)(?:的)?"
+               r"|^(?:请)?(?:帮我)?(?:看看|生成|给我|做|导出|查看)?(?:一份|一下)?)"
+               r"(?:报告|报表|汇总|概览|全部信息|全部情况|总结)(?:$|[.,。?!])"),
+    "invoice": r"发票|税|票据|票款|换票|开票|申报",
+    "balance": r"到账|到款|待收|未收|对账|清算|回单|结算|未清|余额|跨月|收齐|收款|回款|进账",
+    "split": r"[,。.;?!、]",
+    "gap": r"差额|差异|还差|差(?:了)?多少|少了多少|缺口",
+    "fee": r"手续费|费率|计费|扣费|服务费|费用",
+}
+_ROUTE = {key: re.compile(value) for key, value in ROUTE_PATTERNS.items()}
+LOCAL_REPLIES = {
+    "deny": "仅支持本批次的只读对账、费用与票税核查，不能执行操作。",
+    "clarify": "请明确要查的内容，例如到账差额、手续费、票税或综合报告。",
+}
+
+
+def route(question):
+    """Select the smallest supported read scope, or stop before any tool call."""
+    q = _ROUTE["context"].sub("", re.sub(r"\s+", "", question))
+    if _ROUTE["deny"].search(q):
+        return "deny"
+    q = _ROUTE["exclude"].sub("", q)
+    if _ROUTE["report"].search(q):
         return "report"
-    if re.search("发票|税|票据|票款|换票", question):
+    invoice = _ROUTE["invoice"].search(q)
+    # A tax difference alone does not justify disclosing receipts. A separate
+    # question about an outstanding balance does require both evidence sets.
+    balance = _ROUTE["balance"].search(q) or any(
+        _ROUTE["gap"].search(part) and not _ROUTE["invoice"].search(part)
+        for part in _ROUTE["split"].split(q)
+    )
+    if balance:
+        return "report" if invoice else "balance"
+    if invoice:
         return "invoice"
-    if re.search("到账|待收|未收|差|对账|清算|回单|结算|未清|余额|跨月", question):
-        return "balance"
-    if re.search("手续费|费率|计费|扣费|服务费", question):
-        return "fee"
-    return "report"
+    return "fee" if _ROUTE["fee"].search(q) else "clarify"
 
 
 class Snapshot:
@@ -306,10 +345,10 @@ def investigate(batch: dict, as_of: str, question: str) -> dict:
     if _SENSITIVE.search(_DOCUMENT_REF.sub("#", question)):
         return run.result("rules", "检测到疑似敏感信息，请移除后再提问。", [], [],
                           "已在本机拦截，未调用网关。")
-    if re.search(r"过账|转账|删除|批准|审批|冲正|入账|修改|付款|执行|其他商户", question):
-        return run.result("rules", "仅支持本批次的只读对账、费用与票税核查，不能执行操作。", [], [])
+    focus = route(question)
+    if focus in LOCAL_REPLIES:
+        return run.result("rules", LOCAL_REPLIES[focus], [], [])
     snapshot = Snapshot(batch, cutoff)
-    focus = _baseline(question)
     source, warning = run.source, None
     if source != "rules":
         try:

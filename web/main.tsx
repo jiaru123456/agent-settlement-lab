@@ -318,8 +318,10 @@ function App() {
       setBatches(await request<Batch[]>("/api/batches"));
       setEpoch((n) => n + 1);
       notify("已刷新账套");
+      return true;
     } catch (e) {
       notify(detail(e), true);
+      return false;
     } finally {
       setBusy(false);
     }
@@ -580,8 +582,13 @@ function App() {
         )}
         {view === "tax" && (
           <Tax
-            key={taxTarget}
-            initialBatch={taxTarget}
+            epoch={epoch}
+            refresh={refresh}
+            selected={taxTarget}
+            setSelected={setTaxTarget}
+            role={role}
+            demo={config.demo}
+            switchAccount={switchAccount}
             batches={batches}
             go={go}
           />
