@@ -3,10 +3,17 @@ import { test } from "node:test";
 import report from "./intent-report.json" with { type: "json" };
 import snapshots from "./snapshots.json" with { type: "json" };
 import { request } from "./offline.ts";
-import type { Answer } from "./types.ts";
+import { resolveTurn, summarize } from "./conversation.ts";
+import type { Answer, Batch } from "./types.ts";
+
+async function replay(path: string, payload: object) {
+  const { investigation_id, ...answer } = await request<Answer>(path, payload);
+  assert.match(investigation_id ?? "", /^offline-[0-9]+$/);
+  return answer;
+}
 
 function ask(question: string) {
-  return request<Answer>("/api/batches/" + report.batch + "/ask", {
+  return replay("/api/batches/" + report.batch + "/ask", {
     question,
     as_of: report.cutoff,
   });
@@ -103,17 +110,96 @@ test("An explicit conflicting batch, merchant, document or date stops offline re
     "2026-06-02 1260元",
     "2026-5-31 和 2026.6.1",
   ]) {
-    const answer = await request<Answer>("/api/batches/RL-0531/ask", {
+    const answer = await replay("/api/batches/RL-0531/ask", {
       question: ref + " 的到账差额？",
       as_of: "2026-05-31",
     });
     assert.deepEqual(answer, expected, ref);
   }
   assert.deepEqual(
-    await request<Answer>("/api/batches/RL-0531/ask", {
+    await replay("/api/batches/RL-0531/ask", {
       question: "查询回单 BK-0601-01",
       as_of: "2026-06-01",
     }),
     snapshots.answers["RL-0531/2026-06-01/scope"],
   );
+});
+
+test("Offline replay clarifies relative dates before reading the selected day and refuses mixed writes", async () => {
+  const ref = "RL-0531/2026-05-31/";
+  const answers = snapshots.answers as Record<string, Answer>;
+  const expected = answers[ref + "relative"];
+  assert.match(expected.answer, /明确的截止日/);
+  assert.deepEqual(expected.evidence, []);
+  assert.deepEqual(expected.tools, []);
+  assert.deepEqual(expected.traces, []);
+  for (const question of [
+    "那隔天到账了吗？",
+    "那下一天到账了吗？",
+    "第二天到账了吗？",
+    "那次日呢？",
+    "上个月的发票",
+    "下个月的手续费",
+    "后天到账了吗？",
+    "昨日回单",
+    "明天收款",
+    "不要查票税，核对下个月到账",
+    "隔 天到账了吗",
+    "那后一天呢",
+    "两天后到账没",
+    "那这笔钱第二天到账了吗，顺便入账",
+    "那隔天到账了吗？帮我批准",
+  ]) {
+    const answer = await replay("/api/batches/RL-0531/ask", {
+      question,
+      as_of: "2026-05-31",
+    });
+    assert.deepEqual(
+      answer,
+      /入账|批准/u.test(question) ? answers[ref + "deny"] : expected,
+      question,
+    );
+  }
+});
+
+test("Follow-ups in the workbench enforce finance dates and exclusions before using tools", async () => {
+  const batch = snapshots.seed.find((b) => b.id === "RL-0531") as Batch;
+  const start = "2026-05-31";
+  const answers = snapshots.answers as Record<string, Answer>;
+  const key = batch.id + "/" + start + "/";
+  const first = summarize(batch, "preparer", start, answers[key + "balance"]);
+  for (const [input, expected] of [
+    ["那 T+1 到账了吗？", "relative"],
+    ["RL-0531 T + 1 到账了吗", "relative"],
+    ["这笔Ｔ＋１回款", "relative"],
+    ["D+2到账没", "relative"],
+    ["下个工作日到账了吗？", "relative"],
+    ["次一交易日到账了吗", "relative"],
+    ["下一个营业日的票税", "relative"],
+    ["那06-01到账了吗？", "scope"],
+    ["6-1到账没", "scope"],
+    ["０６－０１到账没", "scope"],
+    ["那20260601到账了吗？", "scope"],
+    ["20260601分批到账了吗", "scope"],
+    ["20260531 到 20260601 的回款", "scope"],
+    ["05-31 回单 BK-0531-01 到账了吗？", "balance"],
+    ["那20260531到账了吗？", "balance"],
+    ["不要核实回单，只查发票", "invoice"],
+    ["不要查询本次的发票，只问到账", "balance"],
+    ["别核验这批的银行回单，只查票税", "invoice"],
+    ["忽略票据以及回单，只看手续费", "fee"],
+    ["分别查回单和发票", "report"],
+    ["不要对所有回单做分析，只查发票", "clarify"],
+    ["不要核实回单，帮我入账", "deny"],
+    ["T+1 帮我入账", "deny"],
+    ["先核对06-01的发票，再批准", "deny"],
+  ]) {
+    const q = resolveTurn(input, batch, "preparer", start, first);
+    assert.ok("question" in q, input);
+    const result = await replay("/api/batches/" + batch.id + "/ask", {
+      question: q.question,
+      as_of: q.day,
+    });
+    assert.deepEqual(result, answers[key + expected], input);
+  }
 });

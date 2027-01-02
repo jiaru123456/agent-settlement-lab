@@ -347,7 +347,13 @@ def _change(db, batch, actor, role, action, revision=None):
         raise
 
 
-def submit(db, batch_id, receipt_ids, invoice_id, actor, revision):
+def _bind_task(db, b, task_id, receipt_ids, invoice_id, revision):
+    if task_id is not None:
+        from .copilot import bind_submission
+        bind_submission(db, b, task_id, receipt_ids, invoice_id, revision)
+
+
+def submit(db, batch_id, receipt_ids, invoice_id, actor, revision, *, task_id=None, observed=None):
     def prepare(b):
         # An accepted submission increments the draft revision. Only retries
         # of that exact submission can use its former revision until rejection.
@@ -355,18 +361,36 @@ def submit(db, batch_id, receipt_ids, invoice_id, actor, revision):
         if type(revision) is not int or revision != expected:
             raise Rejected("草稿版本已过期，请刷新核对")
         if b["status"] != "draft":
+            # A linked task has advanced to v3. Exact retries must match the
+            # pre-submit observation, not the task version after submission.
+            original = _snapshot(db, b)
             if (b["status"] != "reversed" and isinstance(receipt_ids, list)
                     and all(isinstance(x, str) for x in receipt_ids)
                     and sorted(receipt_ids) == sorted(b["selected_receipts"])
-                    and invoice_id == b["selected_invoice"]):
+                    and invoice_id == b["selected_invoice"]
+                    and task_id == original.get("task_id")
+                    and (observed is None or observed == original.get("observed"))):
+                _bind_task(db, b, task_id, receipt_ids, invoice_id, revision)
                 return "duplicate", "重复提交"
             raise Rejected("当前批次不可更换证据")
+        # Standalone ledger books have no suggestion tables. For upgraded
+        # books an older client must not silently displace a newer decision.
+        if observed is not None or db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='copilot_tasks'").fetchone():
+            from .copilot import check_observed
+            check_observed(db, b, task_id, observed)
         item = _plan(db, b, receipt_ids, invoice_id)
+        if observed is not None:
+            item["observed"] = observed
+        if task_id is not None:
+            item["task_id"] = task_id
         db.execute("INSERT INTO submissions VALUES (?,?,?)",
                    (batch_id, b["revision"] + 1, json.dumps(item, ensure_ascii=False)))
+        _bind_task(db, b, task_id, receipt_ids, invoice_id, revision)
         db.execute("""UPDATE batches SET status='submitted',revision=revision+1,preparer=?
                       WHERE id=?""", (actor, batch_id))
-        return "submitted", "、".join(receipt_ids + ([invoice_id] if invoice_id else []))
+        note = "、".join(receipt_ids + ([invoice_id] if invoice_id else []))
+        return "submitted", note + (f" · 任务 {task_id}" if task_id else "")
     return _change(db, batch_id, actor, "preparer", prepare)
 
 
@@ -377,8 +401,12 @@ def review(db, batch_id, actor, revision=None):
         if b["status"] != "submitted":
             raise Rejected("请先由制单人提交待复核批次")
         item = _plan(db, b, b["selected_receipts"], b["selected_invoice"])
-        if item != _snapshot(db, b):
+        original = _snapshot(db, b)
+        task_id = original.pop("task_id", None)
+        original.pop("observed", None)
+        if item != original:
             raise Rejected("凭据或规则发生变化，请退回重新制单")
+        _bind_task(db, b, task_id, b["selected_receipts"], b["selected_invoice"], b["revision"] - 1)
         db.execute("INSERT INTO approvals VALUES (?,?,?)", (batch_id, b["revision"], actor))
         for i, receipt in enumerate(item["receipts"]):
             amount = receipt["amount"]

@@ -1,6 +1,7 @@
 import type { Answer, Config } from "./types.ts";
 
 const plans = {
+  fee: ["get_bill"],
   balance: ["get_bill", "list_receipts"],
   invoice: ["get_bill", "check_invoice"],
   report: ["get_bill", "list_receipts", "check_invoice"],

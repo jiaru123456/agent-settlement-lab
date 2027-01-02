@@ -103,6 +103,16 @@ async function run() {
           .getAttribute("content");
         assert.match(csp, /connect-src 'none'/);
       }
+      await click("使用帮助");
+      await page
+        .locator("dialog")
+        .getByText(/生成处理方案/)
+        .waitFor();
+      await page
+        .locator("dialog")
+        .getByText(/运行反馈回归/)
+        .waitFor();
+      await click("知道了");
       await page
         .getByLabel("询问本批次")
         .fill("查一下 RL-0604 的发票税额是否与申报一致？");
@@ -366,6 +376,28 @@ async function run() {
       await click("还原费率");
       assert.equal(await bps.inputValue(), "50");
       await click("关闭");
+      for (const text of ["那 T+1 到账了吗？", "06-01 到账了吗？"]) {
+        await field.fill(text);
+        await click("发送问题");
+        await page
+          .locator(".response")
+          .getByText(/明确的截止日|当前可查范围不符/)
+          .waitFor();
+        assert.equal(
+          await page.locator(".response .evidence-chips button").count(),
+          0,
+        );
+      }
+      await field.fill("不要核实回单，只查发票");
+      await click("发送问题");
+      await page
+        .locator(".response .evidence-chips")
+        .getByText("FP-531-A")
+        .waitFor();
+      assert.doesNotMatch(
+        await page.locator(".response .evidence-chips").innerText(),
+        /BK-/,
+      );
       await click("这笔差额怎么来的？");
       await page
         .locator(".response")
@@ -381,8 +413,102 @@ async function run() {
         );
         await snap("response");
       }
-      await click("06 / 01");
+      // Ask for a new date, cancel once, then explicitly allow the new scope.
+      const askedBefore = questions;
+      await field.fill("那这笔钱第二天到账了吗？");
+      await click("发送问题");
+      await click("取消切换");
+      assert.equal(questions, askedBefore);
+      assert.equal(await page.locator(".dates .chosen").innerText(), "05 / 31");
+      await click("第二天到账了吗？");
+      await click("确认切换并调查");
+      await page
+        .locator(".response .evidence-chips")
+        .getByText("BK-0601-02")
+        .waitFor();
+      assert.equal(await page.locator(".dates .chosen").innerText(), "06 / 01");
+      assert.match(
+        await page.locator(".conversation-history summary").innerText(),
+        /1,260.00/,
+      );
       if (live) await snap("cleared");
+      const plan = page.locator(".copilot");
+      await field.fill("帮我生成处理方案");
+      await click("发送问题");
+      await plan.getByText("待人工确认", { exact: true }).first().waitFor();
+      assert.doesNotMatch(
+        await plan.locator(".evidence-chips").innerText(),
+        /BK-0601-01|FP-531-A/,
+      );
+      await responsive("plan");
+      let second;
+      if (live) {
+        second = await ctx.newPage();
+        second.setDefaultTimeout(7500);
+        second.on("pageerror", (e) => errors.push(e.message));
+        await second.goto(src);
+        await second
+          .getByRole("button", { name: "06 / 01", exact: true })
+          .click();
+        await second.getByRole("button", { name: "修改建议" }).click();
+        await second.getByLabel("处理说明").fill("旧窗口修改");
+      }
+      await click("拒绝建议");
+      await page.getByLabel("处理说明").fill("demo@example.invalid");
+      assert.ok(
+        await page.getByRole("button", { name: "确认拒绝" }).isDisabled(),
+      );
+      await page.getByLabel("处理说明").fill("需先核对同额回单归属");
+      await click("确认拒绝");
+      await plan.getByText(/此建议已结束/).waitFor();
+      if (second) {
+        const result = second.waitForResponse(
+          (r) =>
+            r.url().endsWith("/copilot") && r.request().method() === "POST",
+        );
+        await second.getByRole("button", { name: "确认修改" }).click();
+        assert.equal((await result).status(), 409);
+        await second
+          .locator("dialog")
+          .getByText(/已有决定/)
+          .first()
+          .waitFor();
+        await second.close();
+      }
+      await click("凭证与审计");
+      await page
+        .locator(".audit ol")
+        .getByText("拒绝建议", { exact: true })
+        .waitFor();
+      assert.equal(
+        await page
+          .locator(".audit ol")
+          .getByText("生成建议", { exact: true })
+          .count(),
+        1,
+      );
+      await click("对账工作台");
+      await click("06 / 01");
+      await click("生成处理方案");
+      await click("修改建议");
+      await click("取消");
+      // Restoring a checkpoint must not automatically resume or submit.
+      await click("月结报表");
+      await click("对账工作台");
+      await picker.selectOption("RL-0531");
+      await click("06 / 01");
+      await click("修改建议");
+      await page.getByLabel("反馈分类").selectOption("invoice");
+      const note = "重点核对更正票与回单所属商户";
+      await page.getByLabel("处理说明").fill(note);
+      await click("确认修改");
+      await plan
+        .getByText(/草稿已生成/)
+        .first()
+        .waitFor();
+      await plan.getByText(note, { exact: false }).first().waitFor();
+      assert.equal(await page.locator(".response").count(), 0);
+      await responsive("plan-ready");
       await click("提交复核");
       await click("确认提交");
       await page.locator(".pagebar .pill.submitted").waitFor();
@@ -391,7 +517,17 @@ async function run() {
         .locator("main")
         .getByRole("button", { name: "切换为复核人" })
         .click();
+      await plan.getByText(note, { exact: false }).first().waitFor();
+      assert.equal(
+        await plan.getByRole("button", { name: "采纳建议" }).count(),
+        0,
+      );
       await click("复核入账");
+      await page
+        .locator("dialog")
+        .getByText(note, { exact: false })
+        .first()
+        .waitFor();
       await click("确认入账");
       await page
         .getByText(/记账凭证.*2/)
@@ -399,6 +535,26 @@ async function run() {
         .waitFor();
       if (live) await snap("journal");
       await exportText("导出凭证", /凭证.csv$/);
+      await click("Agent 评测");
+      await click("人工反馈");
+      await page.getByText("需先核对同额回单归属").waitFor();
+      assert.equal(
+        await page.locator(".fb-counts").getByText("50.0%").count(),
+        2,
+      );
+      for (let n = 0; n < 2; n++) {
+        await click("核对样例");
+        const modal = page.locator("dialog");
+        assert.doesNotMatch(
+          await modal.innerText(),
+          /需先核对同额回单归属|重点核对更正票与回单所属商户/,
+        );
+        await click("确认加入回归集");
+        await modal.waitFor({ state: "hidden" });
+      }
+      await click("运行反馈回归");
+      await page.getByText("反馈回归 2 / 2 通过").waitFor({ timeout: 20000 });
+      await responsive("feedback");
       await click("票税核对");
       await page.getByText("票税差异明细").waitFor();
       if (live) await snap("tax");
@@ -473,6 +629,21 @@ async function run() {
         }
         await loadEvidence();
         await stale.getByRole("button", { name: "票据 FP-604-A" }).waitFor();
+        // Keep an old batch in memory. Even an unrelated receipt received on
+        // the same day changes the snapshot, without changing eligible IDs.
+        const frozen = await ctx.newPage();
+        frozen.setDefaultTimeout(7500);
+        frozen.on("pageerror", (e) => errors.push(e.message));
+        const press = (name) =>
+          frozen.getByRole("button", { name, exact: true }).first().click();
+        const chooseBatch = async () => {
+          await frozen.goto(src);
+          await frozen.getByLabel("切换结算批次").selectOption("RL-0602");
+          await press("06 / 03");
+        };
+        await chooseBatch();
+        await press("月结报表");
+        await frozen.getByRole("button", { name: "导出月报" }).waitFor();
         const other = await ctx.newPage();
         await other.goto(src);
         await other.getByRole("button", { name: "导入 CSV" }).click();
@@ -484,7 +655,8 @@ async function run() {
           mimeType: "text/csv",
           buffer: Buffer.from(
             header +
-              "\ninvoice,RL-0604,FP-604-B,2026-06-05,,,,,,,40000,2264,active,FP-604-A\n",
+              "\ninvoice,RL-0604,FP-604-B,2026-06-05,,,,,,,40000,2264,active,FP-604-A\n" +
+              "receipt,RL-0602,BK-0603-09,2026-06-03,M-017,B,,,,,1000,,,\n",
           ),
         });
         const imported = other.waitForResponse((res) =>
@@ -493,6 +665,62 @@ async function run() {
         await other.getByRole("button", { name: "校验并导入" }).click();
         assert.equal((await imported).status(), 200);
         await other.close();
+        // The stale filing, worksheet and month opened in separate tabs
+        // must not write even a single file from the old snapshot.
+        let downloads = 0;
+        const countExport = () => {
+          downloads++;
+        };
+        for (const tab of [page, frozen]) tab.on("download", countExport);
+        await click("下载模拟回执");
+        await filing.getByText(/已停止导出/).waitFor();
+        await click("带入差额");
+        await page.getByLabel("核查说明").fill("换票前合成核查");
+        await click("导出待复核底稿");
+        await page
+          .locator(".tax-review")
+          .getByText(/已停止导出/)
+          .waitFor();
+        await click("导出明细");
+        await page
+          .getByText(/已停止导出/)
+          .nth(2)
+          .waitFor();
+        await press("导出月报");
+        await frozen.getByText(/已停止导出/).waitFor();
+        await press("生成月结简报");
+        await press("下载简报");
+        await frozen
+          .locator("dialog")
+          .getByText(/已停止导出/)
+          .waitFor();
+        await press("关闭");
+        for (const tab of [page, frozen]) tab.off("download", countExport);
+        assert.equal(downloads, 0);
+        console.log(
+          "Stale exports blocked: receipt, tax worksheet, tax list, monthly report and brief",
+        );
+        await press("对账工作台");
+        await frozen.getByLabel("切换结算批次").selectOption("RL-0602");
+        await frozen
+          .locator(".copilot")
+          .getByText(/批次单据或送审版本已变更/)
+          .waitFor();
+        await chooseBatch();
+        await press("生成处理方案");
+        await press("采纳建议");
+        await frozen
+          .locator(".copilot")
+          .getByText(/草稿已生成/)
+          .first()
+          .waitFor();
+        await frozen.locator(".pagebar .pill.draft").waitFor();
+        assert.ok(
+          await frozen
+            .getByRole("button", { name: "提交复核", exact: true })
+            .isEnabled(),
+        );
+        await frozen.close();
         const staleAsk = stale.waitForResponse((r) => r.url().endsWith("/ask"));
         const askInvoice = stale.getByRole("button", {
           name: "发票税额和申报一致吗？",
@@ -517,6 +745,7 @@ async function run() {
           0,
         );
       }
+      if (live) await require("./ui_concurrency.cjs")(ctx, src, errors);
       await page.reload();
       if (live) {
         await page.locator('button.switch[title="切换为制单人"]').waitFor();

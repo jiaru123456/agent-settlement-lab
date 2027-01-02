@@ -1,12 +1,22 @@
 # 出行结算实验室 · Agent Settlement Lab
 
-[打开工作台](https://jiaru123456.github.io/agent-settlement-lab/) · [月结报表](https://jiaru123456.github.io/agent-settlement-lab/#period) · [票税核对](https://jiaru123456.github.io/agent-settlement-lab/#tax) · [Agent 评测](https://jiaru123456.github.io/agent-settlement-lab/#evaluation) · [配套网关](https://github.com/jiaru123456/agent-stream-gateway) · [v0.4.1 验收记录](docs/verification.md)
+[打开工作台](https://jiaru123456.github.io/agent-settlement-lab/) · [月结报表](https://jiaru123456.github.io/agent-settlement-lab/#period) · [票税核对](https://jiaru123456.github.io/agent-settlement-lab/#tax) · [Agent 评测](https://jiaru123456.github.io/agent-settlement-lab/#evaluation) · [配套网关](https://github.com/jiaru123456/agent-stream-gateway) · [v0.5.1 验收记录](docs/verification.md)
 
 **两张银行回单都是 1,260 元，引用错了商户，调查结论还能通过吗？** 在这里，金额正确只满足一项要求。系统还会检查回单归属、证据截止日和工具调用，账务变更另需制单与复核。
 
 这是一个使用合成账单的全栈项目。React 和 TypeScript 实现交互，FastAPI 提供鉴权、调查和结算接口，SQLite 保存本机账套，可按需向 PostgreSQL 同步报表数据。公开演示使用浏览器内的合成快照，不连接真实模型、银行或税务系统。
 
-## 三步体验
+## 先体验一次人机协同
+
+在[离线工作台](docs/index.html)选择 **RL-0531**。初始账套可按以下顺序操作，完整步骤和预期结果见[两分钟演示](docs/copilot.md)。
+
+1. 在 05 / 31 点击“这笔差额怎么来的？”，再点“第二天到账了吗？”。确认跨日后，观察未清金额从 1,260 元变为零。
+2. 点“生成处理方案”。建议会暂停，等制单人核对商户与更正票。先拒绝一次并说明回单归属问题，再次生成后修改核查重点，提醒复核人检查更正票。也可以直接采纳。
+3. 生成草稿后人工提交，再切换到复核人，检查说明并确认入账。在“凭证与审计”查看两张凭证，在“Agent 评测 → 人工反馈”核对合成样例并运行回归。
+
+![制单人核对回单归属并决定是否采纳](docs/copilot.png)
+
+## 其他体验路径
 
 1. **核对跨月收款**　进入[月结报表](https://jiaru123456.github.io/agent-settlement-lab/#period)，切到 5 月查看未清 1,260 元。回到 6 月，选择“上期结转”，点批次核验实际回单。再回月报用“补收样例”给 RL-0604 补录 5,000 元，6 月未清归零，5 月期末保持不变。支持按渠道生成简报和导出当期明细。
 2. **准备人工复核**　即使回款已经结清，RL-0604 仍有 2.14 元票税差异。在该批次的对账页点“查看核对表”，票税页会选中 RL-0604。点“带入差额”，填写核查说明，导出含票号、原值、模拟调整和剩余差异的底稿。在[模拟申报与回执](docs/filings.md)中另按有效票全额更正。由复核人退回第一版，制单人核实后新建第二版，复核通过即可下载模拟回执。原账和月报保持不变。
@@ -67,6 +77,9 @@ python scripts/start_pair.py ../agent-stream-gateway
 flowchart LR
   UI[React 19 · TypeScript · Vite] --> API[FastAPI / 会话 / 请求追踪]
   API --> Engine[制单、复核与记账]
+  API --> Task[处理建议与人工确认]
+  Task --> DB
+  Task -->|人工提交时核对| Engine
   Engine --> DB[(SQLite WAL)]
   API --> Month[按单据日期归集月报]
   Month --> DB
@@ -81,6 +94,7 @@ flowchart LR
 - [账务引擎](lab/ledger.py) 用整数分和基点计算金额。复核时重新校验证据、费率和账期。审批、凭证、分录、审计同事务提交。
 - [服务端](server.py) 路由按身份授权，限制 JSON 大小与字段，拒绝重复字段、跨站来源和非本机 Host。演示账套为单账套，两个角色均可查看账套内各批次。
 - [调查助手](agent.py) 仅能调用查账、查回单、查票和整理结果四类工具。金额与证据由服务端生成。模型输出不进入记账事务。
+- [协同任务](docs/copilot.md) 将调查、决定和送审版本关联。确认时重验单据，修改或拒绝由复核人确认后可用于合成题回归。
 - [月报服务](docs/period.md) 使用一份账套快照按月结转未清，按回单日归集到账。页面验证明细和单据是否一致，若发生并发导入造成两次查询结果不一致，会提示刷新。
 - [数据导入及验收](docs/engineering.md) · [报表同步](docs/projection.md) · [故障排查与部署](docs/operations.md) · [前端依赖声明](THIRD-PARTY-NOTICES.txt)
 
@@ -88,7 +102,7 @@ flowchart LR
 
 仓库只包含自建合成账单。请勿上传真实回单、口令和未脱敏资料。仅在本机或受控开发环境使用。公开演示在浏览器内运行，不调用模型或真实财务服务。部分代码、测试和文档使用 AI 辅助完成。原创内容未附加开源许可，第三方组件按各自许可使用。详见[版权与使用声明](COPYRIGHT.md)和[第三方许可](THIRD-PARTY-NOTICES.txt)。
 
-调查问题在本机归类。启用网关时只传预设主题、工具说明、状态枚举及必要的协议字段。导出的调查记录不含原始问题，票税试算底稿包含手填说明。报告文件名和内容均标明模拟用途，导入模板仅在文件名标注，保留原 CSV 格式。离线监控显示模拟操作和回放次数，未采集的服务指标不以零代替。
+调查问题在本机归类。启用网关时只传预设主题、工具说明、状态枚举及必要的协议字段。导出的调查记录不含原始问题，票税试算底稿包含手填说明。建议的修改和拒绝说明保留在当前账套内，两个角色都可查看。人工反馈只按分类选择预设合成题。报告文件名和内容均标明模拟用途，导入模板仅在文件名标注，保留原 CSV 格式。离线监控显示模拟操作和回放次数，未采集的服务指标不以零代替。
 
 ## 验证与重新构建
 

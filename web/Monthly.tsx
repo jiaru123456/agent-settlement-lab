@@ -10,6 +10,7 @@ import {
   ListFilter,
   Plus,
 } from "lucide-react";
+import { useCheckedExport } from "./useCheckedExport";
 import { request } from "./api";
 import {
   amount,
@@ -62,23 +63,28 @@ export function Monthly({ batches, ...actions }: Props) {
       <Message busy={!error} text={error || "核对本期收款…"} warn={!!error} />
     );
   if (!data.length) return <div className="card empty">暂无结算数据</div>;
-  return <ReportBody periods={data} {...actions} />;
+  return <ReportBody periods={data} batches={batches} {...actions} />;
 }
 
 function ReportBody({
+  batches,
   periods,
   selectedMonth,
   changeMonth,
   go,
   topup,
   canImport,
-}: Omit<Props, "batches"> & { periods: Report[] }) {
+}: Props & { periods: Report[] }) {
   const selected = periods.findIndex((p) => p.month === selectedMonth);
   const index = selected < 0 ? periods.length - 1 : selected;
   const [channel, setChannel] = useState("");
   const [filter, setFilter] = useState<"all" | "pending" | "carry">("all");
   const [brief, setBrief] = useState(false);
   const { month, rows } = periods[index];
+  const file = useCheckedExport(
+    batches,
+    JSON.stringify([month, channel, filter, brief]),
+  );
   const channels = [...new Set(rows.map((r) => r.batch.channel))].sort();
   const lines = rows.filter((r) => !channel || r.batch.channel === channel);
   const { total: t, pending, receiptCount, previous } = analyze(lines);
@@ -283,12 +289,17 @@ function ReportBody({
                 </button>
               ))}
             </div>
-            <button className="link" onClick={save} disabled={!visible.length}>
+            <button
+              className="link"
+              onClick={() => file.run(save)}
+              disabled={!visible.length || file.busy || file.stale}
+            >
               <Download size={15} />
               导出月报
             </button>
           </div>
         </div>
+        {!brief && file.error && <Message warn text={file.error} />}
         <div className="row month-hint">
           <div>
             <ListFilter size={15} />
@@ -365,14 +376,18 @@ function ReportBody({
       {brief && (
         <Modal title="月结简报" close={() => setBrief(false)}>
           <small>按账套数据和固定模板汇总，待人工复核。</small>
+          {file.error && <Message warn text={file.error} />}
           <p className="month-text">{summary}</p>
           <button
             className="primary full"
+            disabled={file.busy || file.stale}
             onClick={() =>
-              download(
-                month + "-" + scope + "-月结简报.txt",
-                summary,
-                "text/plain",
+              file.run(() =>
+                download(
+                  month + "-" + scope + "-月结简报.txt",
+                  summary,
+                  "text/plain",
+                ),
               )
             }
           >

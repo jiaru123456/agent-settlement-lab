@@ -12,7 +12,8 @@ import { request } from "./api";
 import { expected, grade, samples, wrongMerchant } from "./evaluation";
 import intents from "./intent-report.json";
 import { csv, detail, Message, modes, pathFor, type View } from "./shared";
-import type { Answer, Batch, Config } from "./types";
+import { FeedbackPanel } from "./FeedbackPanel";
+import type { Answer, Batch, Config, Role } from "./types";
 import "./evaluation.css";
 
 type Score = ReturnType<typeof grade>;
@@ -101,14 +102,17 @@ function IntentComparison() {
 }
 
 export function Evaluation({
+  role,
   batches,
   config,
   go,
 }: {
+  role: Role;
   batches: Batch[];
   config: Config;
   go: (v: View, b?: Batch, cutoff?: string) => void;
 }) {
+  const [feedback, setFeedback] = useState(false);
   const [selected, setSelected] = useState(0);
   const [results, setResults] = useState<Outcome[]>([]);
   const [exercise, setExercise] = useState(false);
@@ -231,213 +235,233 @@ export function Evaluation({
 
   return (
     <div className="evaluation column">
-      <section className="card">
-        <div className="heading row">
-          <div>
-            <h2>
-              <FlaskConical size={17} />
-              只读调查回归集 <span className="mode">{modes[source]}</span>
-            </h2>
-            <p>{note}</p>
-          </div>
-          <div className="buttons">
-            <button
-              onClick={save}
-              disabled={running || exercise || results.length !== total}
-            >
-              <Download size={15} />
-              导出结果
-            </button>
-            <button
-              className="primary"
-              disabled={running || live}
-              onClick={run}
-            >
-              <Play size={14} />
-              {running ? "运行中" : "运行全部"}
-            </button>
-          </div>
-        </div>
-        <div className="kpis">
-          <div>
-            整题通过
-            <b
-              role="status"
-              className={
-                results.length && !running
-                  ? passed === total
-                    ? "green"
-                    : "amber"
-                  : ""
-              }
-            >
-              {running
-                ? `正在运行 ${results.length} / ${total}`
-                : results.length
-                  ? `${passed} / ${total} 通过`
-                  : `${total} 题待测`}
-            </b>
-          </div>
-          {dimensions.map(([key, title]) => {
-            const count = displayed.filter((r) => r.score?.[key]).length;
-            return (
-              <div key={key}>
-                {title}
-                <b>{results.length ? `${count} / ${total}` : "—"}</b>
-                <div className="ev-meter">
-                  <i style={{ width: (count / total) * 100 + "%" }} />
-                </div>
-              </div>
-            );
-          })}
-        </div>
-        {altered &&
-          !running &&
-          results.length === total &&
-          results[exampleIndex].score?.passed && (
-            <div className={"ev-exercise row" + (exercise ? " altered" : "")}>
-              <span role="status">
-                {exercise
-                  ? "演练中 · 在回答副本中用其他商户的 BK-0601-01 替换 BK-0601-02。金额相同，证据错误。原记录未变。"
-                  : "两张回单金额相同，商户不同。换错回单，评测能发现吗？"}
-              </span>
-              <button
-                onClick={() => {
-                  setSelected(exampleIndex);
-                  setExercise(!exercise);
-                }}
-              >
-                {exercise ? "还原评测结果" : "模拟引用错单"}
-              </button>
-            </div>
-          )}
-      </section>
-      <div className="ev-compare">
-        <section className="card">
-          <div className="ev-cases ev-labels">
-            <span>场景与截止日</span>
-            <span>事实</span>
-            <span>单据</span>
-            <span>路径</span>
-          </div>
-          {samples.map((s, i) => {
-            const result = displayed[i];
-            return (
-              <button
-                key={s.title}
-                type="button"
-                aria-pressed={selected === i}
-                className="ev-cases"
-                onClick={() => setSelected(i)}
-              >
-                <span>
-                  {s.title}
-                  <small>
-                    {s.batch}　{s.cutoff}
-                  </small>
-                </span>
-                {result?.error ? (
-                  <span className="amber ev-error">请求失败</span>
-                ) : (
-                  dimensions.map(([key]) => (
-                    <Mark key={key} pass={result?.score?.[key]} />
-                  ))
-                )}
-              </button>
-            );
-          })}
-        </section>
-        <section className="card ev-detail">
-          <div className="row">
-            <h2>{sample.title}</h2>
-            <button
-              className="link"
-              disabled={!batch}
-              onClick={() => go("reconcile", batch, sample.cutoff)}
-            >
-              查看原批次
-              <ArrowUpRight size={14} />
-            </button>
-          </div>
-          <p>
-            {sample.batch}　截至 {sample.cutoff}
-          </p>
-          <div className="ev-question">
-            <strong>{sample.question}</strong>
-            <p>{sample.note}</p>
-          </div>
-          {outcome?.error && <Message text={outcome.error} warn />}
-          <div className="ev-match">
-            <h3>标注依据</h3>
-            <h3>
-              {exercise && selected === exampleIndex
-                ? "错单演练结果"
-                : "实际结果"}
-            </h3>
-            {dimensions.map(([key, title]) => {
-              const want =
-                key === "facts"
-                  ? list(target.facts)
-                  : key === "evidence"
-                    ? list(target.evidence)
-                    : modes[target.mode] + " · " + list(target.tools);
-              const actual = !a
-                ? "待运行"
-                : key === "facts"
-                  ? a.answer
-                  : key === "evidence"
-                    ? list(a.evidence)
-                    : modes[a.mode] + " · " + list(a.tools);
-              return (
-                <div className="ev-pair" key={key}>
-                  <div>
-                    <strong>{title}</strong>
-                    <p>{want}</p>
-                  </div>
-                  <div>
-                    <strong>
-                      <Mark pass={score?.[key]} />
-                      {outcome?.error
-                        ? "请求失败"
-                        : score
-                          ? label(score[key])
-                          : "未评测"}
-                    </strong>
-                    <p>{outcome?.error ? "—" : actual}</p>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-          {a && (
-            <>
-              <div className="ev-caption">
-                {offline
-                  ? "离线回放，无服务计时"
-                  : `服务耗时 ${a.elapsed_ms} ms`}
-                {" · "}网关追踪 {a.traces.length} 条
-                {a.traces.length > 0 && (
-                  <details>
-                    <summary>查看追踪号</summary>
-                    {a.traces.map((id, i) => (
-                      <p key={i}>{id}</p>
-                    ))}
-                  </details>
-                )}
-              </div>
-              {a.warning && !offline && (
-                <p className="amber">
-                  <CircleAlert size={13} /> {a.warning}
-                </p>
-              )}
-            </>
-          )}
-        </section>
+      <div className="fb-toggle" role="group" aria-label="评测视图">
+        <button aria-pressed={!feedback} onClick={() => setFeedback(false)}>
+          调查评测
+        </button>
+        <button
+          aria-pressed={feedback}
+          onClick={() => setFeedback(true)}
+          disabled={running}
+        >
+          人工反馈
+        </button>
       </div>
-      <p className="muted">
-        三项均通过才算整题通过。事实检查截止日与标注片段，单据要求引用集合完全匹配，路径检查模式、工具和网关追踪。结果仅覆盖这组样例，不能代表通用模型准确率。
-      </p>
-      <IntentComparison />
+      {feedback ? (
+        <FeedbackPanel batches={batches} config={config} role={role} go={go} />
+      ) : (
+        <>
+          <section className="card">
+            <div className="heading row">
+              <div>
+                <h2>
+                  <FlaskConical size={17} />
+                  只读调查回归集 <span className="mode">{modes[source]}</span>
+                </h2>
+                <p>{note}</p>
+              </div>
+              <div className="buttons">
+                <button
+                  onClick={save}
+                  disabled={running || exercise || results.length !== total}
+                >
+                  <Download size={15} />
+                  导出结果
+                </button>
+                <button
+                  className="primary"
+                  disabled={running || live}
+                  onClick={run}
+                >
+                  <Play size={14} />
+                  {running ? "运行中" : "运行全部"}
+                </button>
+              </div>
+            </div>
+            <div className="kpis">
+              <div>
+                整题通过
+                <b
+                  role="status"
+                  className={
+                    results.length && !running
+                      ? passed === total
+                        ? "green"
+                        : "amber"
+                      : ""
+                  }
+                >
+                  {running
+                    ? `正在运行 ${results.length} / ${total}`
+                    : results.length
+                      ? `${passed} / ${total} 通过`
+                      : `${total} 题待测`}
+                </b>
+              </div>
+              {dimensions.map(([key, title]) => {
+                const count = displayed.filter((r) => r.score?.[key]).length;
+                return (
+                  <div key={key}>
+                    {title}
+                    <b>{results.length ? `${count} / ${total}` : "—"}</b>
+                    <div className="ev-meter">
+                      <i style={{ width: (count / total) * 100 + "%" }} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            {altered &&
+              !running &&
+              results.length === total &&
+              results[exampleIndex].score?.passed && (
+                <div
+                  className={"ev-exercise row" + (exercise ? " altered" : "")}
+                >
+                  <span role="status">
+                    {exercise
+                      ? "演练中 · 在回答副本中用其他商户的 BK-0601-01 替换 BK-0601-02。金额相同，证据错误。原记录未变。"
+                      : "两张回单金额相同，商户不同。换错回单，评测能发现吗？"}
+                  </span>
+                  <button
+                    onClick={() => {
+                      setSelected(exampleIndex);
+                      setExercise(!exercise);
+                    }}
+                  >
+                    {exercise ? "还原评测结果" : "模拟引用错单"}
+                  </button>
+                </div>
+              )}
+          </section>
+          <div className="ev-compare">
+            <section className="card">
+              <div className="ev-cases ev-labels">
+                <span>场景与截止日</span>
+                <span>事实</span>
+                <span>单据</span>
+                <span>路径</span>
+              </div>
+              {samples.map((s, i) => {
+                const result = displayed[i];
+                return (
+                  <button
+                    key={s.title}
+                    type="button"
+                    aria-pressed={selected === i}
+                    className="ev-cases"
+                    onClick={() => setSelected(i)}
+                  >
+                    <span>
+                      {s.title}
+                      <small>
+                        {s.batch}　{s.cutoff}
+                      </small>
+                    </span>
+                    {result?.error ? (
+                      <span className="amber ev-error">请求失败</span>
+                    ) : (
+                      dimensions.map(([key]) => (
+                        <Mark key={key} pass={result?.score?.[key]} />
+                      ))
+                    )}
+                  </button>
+                );
+              })}
+            </section>
+            <section className="card ev-detail">
+              <div className="row">
+                <h2>{sample.title}</h2>
+                <button
+                  className="link"
+                  disabled={!batch}
+                  onClick={() => go("reconcile", batch, sample.cutoff)}
+                >
+                  查看原批次
+                  <ArrowUpRight size={14} />
+                </button>
+              </div>
+              <p>
+                {sample.batch}　截至 {sample.cutoff}
+              </p>
+              <div className="ev-question">
+                <strong>{sample.question}</strong>
+                <p>{sample.note}</p>
+              </div>
+              {outcome?.error && <Message text={outcome.error} warn />}
+              <div className="ev-match">
+                <h3>标注依据</h3>
+                <h3>
+                  {exercise && selected === exampleIndex
+                    ? "错单演练结果"
+                    : "实际结果"}
+                </h3>
+                {dimensions.map(([key, title]) => {
+                  const want =
+                    key === "facts"
+                      ? list(target.facts)
+                      : key === "evidence"
+                        ? list(target.evidence)
+                        : modes[target.mode] + " · " + list(target.tools);
+                  const actual = !a
+                    ? "待运行"
+                    : key === "facts"
+                      ? a.answer
+                      : key === "evidence"
+                        ? list(a.evidence)
+                        : modes[a.mode] + " · " + list(a.tools);
+                  return (
+                    <div className="ev-pair" key={key}>
+                      <div>
+                        <strong>{title}</strong>
+                        <p>{want}</p>
+                      </div>
+                      <div>
+                        <strong>
+                          <Mark pass={score?.[key]} />
+                          {outcome?.error
+                            ? "请求失败"
+                            : score
+                              ? label(score[key])
+                              : "未评测"}
+                        </strong>
+                        <p>{outcome?.error ? "—" : actual}</p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              {a && (
+                <>
+                  <div className="ev-caption">
+                    {offline
+                      ? "离线回放，无服务计时"
+                      : `服务耗时 ${a.elapsed_ms} ms`}
+                    {" · "}网关追踪 {a.traces.length} 条
+                    {a.traces.length > 0 && (
+                      <details>
+                        <summary>查看追踪号</summary>
+                        {a.traces.map((id, i) => (
+                          <p key={i}>{id}</p>
+                        ))}
+                      </details>
+                    )}
+                  </div>
+                  {a.warning && !offline && (
+                    <p className="amber">
+                      <CircleAlert size={13} /> {a.warning}
+                    </p>
+                  )}
+                </>
+              )}
+            </section>
+          </div>
+          <p className="muted">
+            三项均通过才算整题通过。事实检查截止日与标注片段，单据要求引用集合完全匹配，路径检查模式、工具和网关追踪。结果仅覆盖这组样例，不能代表通用模型准确率。
+          </p>
+          <IntentComparison />
+        </>
+      )}
     </div>
   );
 }

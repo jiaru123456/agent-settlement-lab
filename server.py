@@ -7,19 +7,19 @@ import re
 import secrets
 import sqlite3
 from contextlib import closing, contextmanager
-from hashlib import sha256
 from time import perf_counter
 from typing import Annotated, Literal
 
 import uvicorn
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Body, Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 import agent
-from lab import filings, ledger
+from lab import copilot, feedback, filings, ledger
+from lab.copilot import evidence_version
 from lab.period import build_periods
 from runtime import ROOT, Runtime, Settings
 
@@ -41,28 +41,70 @@ class Upload(Payload):
 
 
 DocId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")]
+EvidenceVersion = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+DraftRevision = Annotated[int, Field(ge=0, le=2**31-2)]
+
+
+def non_null(value):
+    # Legacy clients omit the guard. Never treat explicit null as a valid guard.
+    if value is None:
+        raise ValueError("版本信息不可为空")
+    return value
+
+
+class Observation(Payload):
+    evidence_version: EvidenceVersion
+    task_id: DocId | None
+    task_version: int | None = Field(ge=1, le=3)
+
+    @model_validator(mode="after")
+    def check_pair(self):
+        if (self.task_id is None) != (self.task_version is None):
+            raise ValueError("任务编号与版本应同时提供")
+        return self
 
 
 class Evidence(Payload):
-    revision: int = Field(ge=0, le=2**31-2)
+    revision: DraftRevision
     receipt_ids: list[DocId] = Field(min_length=1, max_length=100)
     invoice_id: DocId | None
+    task_id: DocId | None = None
+    observed: Annotated[Observation | None, AfterValidator(non_null)] = None
 
 
 class Decision(Payload):
     revision: int = Field(ge=1, le=2**31-1)
 
 
-class Reason(Decision):
-    reason: str = Field(min_length=1, max_length=160)
+Note = Annotated[str, Field(min_length=1, max_length=160), AfterValidator(ledger.clean_reason)]
 
-    @field_validator("reason")
-    @classmethod
-    def check_reason(cls, text):
-        try:
-            return ledger.clean_reason(text)
-        except ledger.Rejected as exc:
-            raise ValueError(str(exc)) from exc
+
+class Reason(Decision):
+    reason: Note
+
+
+class Proposal(Payload):
+    action: Literal["propose"]
+    investigation_id: DocId
+    # A pre-versioned request can only refer to the original draft.
+    revision: DraftRevision = 0
+
+
+class Accept(Payload):
+    action: Literal["accept"]
+    task_id: DocId
+    version: int = Field(ge=1, le=2**31-1)
+
+
+class Feedback(Payload):
+    action: Literal["modify", "reject"]
+    task_id: DocId
+    version: int = Field(ge=1, le=2**31-1)
+    category: Literal["receipt", "invoice", "amount", "other"]
+    reason: Note
+
+
+CopilotAction = Annotated[Proposal | Accept | Feedback, Body(discriminator="action")]
 
 
 class FilingAction(Payload):
@@ -75,16 +117,7 @@ class FilingAction(Payload):
 class Investigation(Payload):
     as_of: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
     question: str = Field(pattern=r"\S", min_length=1, max_length=400)
-    evidence_version: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
-
-
-def evidence_version(batch):
-    # Draft supplements do not advance the submission revision. Bind investigations
-    # only to the ordered evidence and bill, independently of audit/approval activity.
-    fields = ("id", "date", "merchant", "channel", "paid", "refunded", "fee_bps",
-              "rule_version", "net", "fee", "expected", "declared_tax", "receipts", "invoices")
-    data = json.dumps({k: batch[k] for k in fields}, sort_keys=True, separators=(",", ":"))
-    return sha256(data.encode()).hexdigest()
+    evidence_version: EvidenceVersion | None = None
 
 
 def check_evidence(batch, version):
@@ -143,6 +176,8 @@ def init_database(settings):
             batch TEXT NOT NULL, actor TEXT NOT NULL, as_of TEXT NOT NULL,
             mode TEXT NOT NULL, elapsed_ms REAL, tokens INTEGER, cost REAL,
             evidence TEXT NOT NULL, tools TEXT NOT NULL, traces TEXT NOT NULL)""")
+        copilot.init(db)
+        feedback.init(db)
 
 
 def create_app(settings=None):
@@ -151,7 +186,7 @@ def create_app(settings=None):
         raise ValueError("开启真实模型前须启用独立口令")
     init_database(settings)
     state = Runtime(settings)
-    app = FastAPI(title="出行结算实验室 · Agent Settlement Lab", version="0.3", docs_url=None, redoc_url=None)
+    app = FastAPI(title="出行结算实验室 · Agent Settlement Lab", version="0.5.1", docs_url=None, redoc_url=None)
 
     @contextmanager
     def connection(snapshot=False):
@@ -210,12 +245,13 @@ def create_app(settings=None):
             return actor
         return Depends(checked)
 
+    def versioned(batch):
+        batch["evidence_version"] = evidence_version(batch)
+        return batch
+
     def snapshot():
         with connection() as db:
-            batches = ledger.list_batches(db)
-        for batch in batches:
-            batch["evidence_version"] = evidence_version(batch)
-        return batches
+            return [versioned(batch) for batch in ledger.list_batches(db)]
 
     @app.get("/healthz")
     def health():
@@ -247,9 +283,31 @@ def create_app(settings=None):
             return [{**dict(row), **{k: json.loads(row[k]) for k in ("evidence", "tools", "traces")}}
                     for row in rows]
 
+    feedback.register(app, connection, user, require)
+
+    @app.get("/api/copilot")
+    def copilot_all(actor=Depends(user)):
+        with connection(True) as db:
+            return copilot.history(db)
+
+    @app.get("/api/batches/{batch_id}/copilot")
+    def copilot_history(batch_id: DocId, actor=Depends(user)):
+        with connection(True) as db:
+            return copilot.history(db, batch_id)
+
+    @app.post("/api/batches/{batch_id}/copilot")
+    def copilot_action(batch_id: DocId, body: CopilotAction, actor=require("preparer")):
+        with connection() as db:
+            return copilot.apply(db, batch_id, actor, **body.model_dump())
+
     @app.get("/api/batches")
     def batches(actor=Depends(user)):
         return snapshot()
+
+    @app.get("/api/batches/{batch_id}/snapshot")
+    def batch_snapshot(batch_id: DocId, actor=Depends(user)):
+        with connection() as db:
+            return versioned(ledger.get_batch(db, batch_id))
 
     @app.get("/api/periods")
     def periods(actor=Depends(user)):
@@ -272,7 +330,9 @@ def create_app(settings=None):
     @app.post("/api/batches/{batch_id}/submit")
     def submit(batch_id: DocId, body: Evidence, actor=require("preparer")):
         with connection() as db:
-            ledger.submit(db, batch_id, body.receipt_ids, body.invoice_id, actor, body.revision)
+            ledger.submit(db, batch_id, body.receipt_ids, body.invoice_id, actor, body.revision,
+                          task_id=body.task_id,
+                          observed=body.observed.model_dump() if body.observed is not None else None)
         return snapshot()
 
     @app.post("/api/batches/{batch_id}/review")
@@ -331,16 +391,17 @@ def create_app(settings=None):
         # Do not hold a database lock during model calls. Recheck atomically
         # with recording the investigation in case a supplement arrived meanwhile.
         with connection() as db, db:
+            db.execute("BEGIN IMMEDIATE")
             if body.evidence_version is not None:
-                db.execute("BEGIN IMMEDIATE")
                 check_evidence(ledger.get_batch(db, batch_id), body.evidence_version)
             db.execute("""INSERT INTO investigations(id,batch,actor,as_of,mode,elapsed_ms,
                 tokens,cost,evidence,tools,traces) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                 (request.state.rid, batch_id, actor, body.as_of, result["mode"],
                  result["elapsed_ms"], result["tokens"], result["cost"],
                  *(json.dumps(result[k]) for k in ("evidence", "tools", "traces"))))
+            copilot.record_source(db, request.state.rid, batch)
         state.agent_result(result["mode"], request.state.rid)
-        return result
+        return {**result, "investigation_id": request.state.rid}
 
     dist = ROOT/"web/dist"
     if dist.is_dir():
