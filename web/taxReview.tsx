@@ -8,6 +8,7 @@ import {
   ReceiptText,
 } from "lucide-react";
 import type { Batch } from "./types";
+import { useCheckedExport } from "./useCheckedExport";
 import { money, csv } from "./shared";
 import {
   evidenceIssue,
@@ -26,6 +27,7 @@ export function TaxReview({
 }) {
   const [value, setValue] = useState("0.00");
   const [note, setNote] = useState("");
+  const file = useCheckedExport(b, JSON.stringify([value, note]));
   const issue = evidenceIssue(b);
   const blocked = sensitiveInput(note);
   const editable = !issue && b.tax_diff !== 0;
@@ -161,6 +163,11 @@ export function TaxReview({
             {privacyWarning}
           </small>
         )}
+        {file.error && (
+          <small className="amber" role="alert">
+            {file.error}
+          </small>
+        )}
         <div className="row tax-export">
           <small>
             底稿包含说明，请勿填写真实资料。
@@ -169,12 +176,19 @@ export function TaxReview({
           </small>
           <button
             className="primary"
-            disabled={blocked || !trial || !note.trim()}
+            disabled={
+              blocked || !trial || !note.trim() || file.busy || file.stale
+            }
             onClick={() =>
               !blocked &&
               trial &&
               note.trim() &&
-              csv(b.id + "-票税待复核底稿.csv", worksheet(b, trial, note))
+              file.run((current) =>
+                csv(
+                  current.id + "-票税待复核底稿.csv",
+                  worksheet(current, trial, note),
+                ),
+              )
             }
           >
             <Download size={15} />

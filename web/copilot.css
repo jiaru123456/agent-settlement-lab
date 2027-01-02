@@ -1,0 +1,108 @@
+.copilot {
+  padding: 17px 21px;
+  border-color: #cddfdc;
+  background: linear-gradient(145deg, #f4fbfa, white 54%);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.cp-title,
+.cp-reminder {
+  flex-wrap: wrap;
+}
+.cp-title h2 svg,
+.cp-log h3 {
+  color: var(--teal);
+}
+.cp-action {
+  margin: 12px 0 9px;
+}
+.cp-action strong {
+  font-size: 15px;
+}
+.cp-check {
+  display: block;
+  margin-top: 9px;
+}
+.cp-next {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--teal-dark);
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.cp-controls {
+  margin-top: 11px;
+}
+.cp-controls .link {
+  color: var(--red);
+  margin-left: auto;
+}
+.cp-details {
+  display: grid;
+  gap: 3px;
+  margin-top: 7px;
+  overflow-wrap: anywhere;
+}
+.cp-history > div {
+  margin-top: 10px;
+  padding-left: 10px;
+  border-left: 2px solid #cfdfdc;
+}
+.cp-history p {
+  margin-top: 4px;
+}
+.cp-history b {
+  color: var(--ink);
+}
+.cp-note {
+  background: var(--soft);
+  padding: 9px 12px;
+  border-radius: 7px;
+  margin: 10px 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.cp-note span,
+.cp-note small {
+  display: block;
+  margin-top: 4px;
+}
+.cp-log {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.cp-log h3 {
+  margin-bottom: 6px;
+}
+.cp-fields {
+  display: grid;
+  gap: 10px;
+}
+.cp-fields textarea {
+  width: 100%;
+}
+@media (max-width: 580px) {
+  .copilot {
+    padding: 14px;
+  }
+  .cp-controls {
+    gap: 7px;
+  }
+  .cp-controls button,
+  .cp-controls button.primary {
+    padding: 9px;
+    gap: 4px;
+  }
+  .cp-controls button.link {
+    padding-inline: 0;
+  }
+}
+@media (max-width: 370px) {
+  .cp-controls button svg {
+    display: none;
+  }
+}

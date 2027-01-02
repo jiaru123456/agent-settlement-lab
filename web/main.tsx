@@ -574,6 +574,7 @@ function App() {
         )}
         {view === "evaluation" && (
           <Evaluation
+            role={role}
             key={epoch + "/" + role}
             batches={batches}
             config={config}
@@ -672,10 +673,12 @@ function App() {
         <Modal title="结算工作流" close={() => setPanel(undefined)}>
           <ol className="guide">
             <li>
-              切换结算批次，按回单日期回看差额。只读助手按指定日期查证，不会替你入账。
+              选 RL-0531 的 05 /
+              31，点“这笔差额怎么来的？”，再追问“第二天到账了吗？”。确认后才能切换到
+              06 / 01 取证。
             </li>
             <li>
-              切到最新日期，核对商户、可认领回单和有效票据。由制单人提交所选单据。
+              点“生成处理方案”，核对两张回单和更正票。可采纳、修改核查重点或拒绝。生成草稿后仍需制单人点击“提交复核”。
             </li>
             <li>
               {config.demo
@@ -690,7 +693,8 @@ function App() {
               打开月结报表，按渠道查看跨月回款。用制单人导入补收样例，对比两个月的未清金额。
             </li>
             <li>
-              在 Agent 评测中运行八道样题，逐题对照事实、引用单据和执行路径。
+              在“Agent
+              评测”中运行八道样题。切到“人工反馈”，由复核人核对修改或拒绝记录，确认合成样例后运行反馈回归。
             </li>
           </ol>
           <button className="primary full" onClick={() => setPanel(undefined)}>

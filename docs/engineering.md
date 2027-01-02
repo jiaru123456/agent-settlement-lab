@@ -32,14 +32,29 @@ API 使用 JSON 和 Bearer 会话。机器可读请求结构由本机 `/openapi.
 | --- | --- | --- |
 | GET /api/config · POST /api/login | 公开 | 演示与助手类型、换取会话 |
 | GET /api/batches | 已登录 | 账套内所有批次及单据、凭证，每批最近 100 条审计 |
+| GET /api/batches/{id}/snapshot | 已登录 | 读取单批次及凭证，下载前复核单据版本、送审版本和状态 |
 | GET /api/periods | 已登录 | [收款月报](period.md)，按单据日期汇总期初、应收、到账与期末，返回各批次回单号 |
 | POST /api/import | 制单人 | 校验 CSV，整份提交或整份回滚 |
-| POST /api/batches/{id}/submit | 制单人 | 提交草稿版本 `revision`、回单列表 `receipt_ids` 和票号 `invoice_id`，服务端冻结证据 |
+| POST /api/batches/{id}/submit | 制单人 | 提交草稿版本 `revision`、回单列表 `receipt_ids` 和票号 `invoice_id`，工作台附带 `observed`。已确认的建议须绑定 `task_id`，服务端冻结证据 |
 | POST /api/batches/{id}/review | 复核人 | 重算并核对冻结证据、期间、修订号，生成凭证 |
 | POST /api/batches/{id}/reject · reverse | 复核人 | 退回重制或原期间反向冲正，均需原因 |
-| POST /api/batches/{id}/ask | 已登录 | 按截止日回答，返回证据 ID、工具、耗时和追踪号 |
+| POST /api/batches/{id}/ask | 已登录 | 按截止日回答，返回调查号、证据 ID、工具、耗时和追踪号 |
+| GET /api/batches/{id}/copilot | 已登录 | 同一快照中的建议、审计、批次状态、送审版本与单据版本 |
+| POST /api/batches/{id}/copilot | 制单人 | `propose` 携带 `investigation_id` 和草稿 `revision`，省略版本仅适用于初稿 0。决定携带 `task_id`、`version` 和 `action`。采纳为 `accept`，修改 `modify` 或拒绝 `reject` 还需 `category` 和 `reason`。详见[协同状态](copilot.md)。 |
+| GET /api/copilot · /api/feedback | 已登录 | 账套内的建议历史与已确认的回归关联 |
+| POST /api/feedback | 复核人 | 仅提交 `task_id`，服务端核对决定并读取类别，重复确认不重复建档 |
+| GET /api/feedback-snapshot | 已登录 | 在同一读事务中返回决定历史 `history` 和回归关联 `cases` |
+| POST /api/feedback-snapshot | 复核人 | 按 `task_id` 确认反馈，在同一写事务中返回更新后的两组记录 |
 | GET /api/metrics · /api/investigations | 已登录 | 进程统计、最近 50 条持久化调查摘要 |
 | POST /api/logout | 已登录 | 立即注销会话 |
+
+### 送审与导出时的版本校验
+
+制单页打开提交表单时保留 `observed`，其中包含 `evidence_version`、最新建议的 `task_id` 和 `task_version`。若从未生成过建议，后两个字段均为 `null`。服务端在写事务中比较单据与建议版本。其他窗口修改决定或补录后，旧表单提交会收到 HTTP 409，制单人需要刷新后重新核对。已采纳或修改的建议须用顶层 `task_id` 关联，复核人才能看到对应说明。
+
+为兼容旧客户端，没有有效建议时仍接受省略 `observed` 的手工送审。服务端会核验所选单据和送审版本，但无法判断旧窗口是否看过所有补录单据。存在待确认、已采纳或已修改的有效建议时，旧客户端不能直接手工覆盖。当前工作台始终携带 `observed`。
+
+[导出校验](../web/useCheckedExport.ts)在点击下载时重新读取快照。单批次文件核对对应批次，月报、简报和票税明细核对整个账套，新增批次也会触发刷新提示。后者采取保守策略，即使变化发生在当前筛选范围外也会停止导出。校验仅针对读取快照的时点，之后的账务变更请重新导出。
 
 ## 账务回归
 

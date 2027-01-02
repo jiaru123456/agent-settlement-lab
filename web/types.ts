@@ -54,7 +54,7 @@ export type Batch = {
   preparer: string;
   reviewer: string | null;
   revision: number;
-  evidence_version?: string;
+  evidence_version: string;
   selected_receipts: string[];
   selected_invoice: string | null;
   declared_tax: number;
@@ -66,6 +66,7 @@ export type Batch = {
   audit: Audit[];
 };
 export type Answer = {
+  investigation_id?: string;
   answer: string;
   mode: "rules" | "fixture" | "live" | "fallback";
   evidence: string[];

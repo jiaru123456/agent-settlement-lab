@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, type ReactNode } from "react";
 import type { Batch, Config, Answer } from "./types";
+import type { Observed } from "./copilot";
 
 export const roles = { preparer: "制单人", reviewer: "复核人" };
 export const states = {
@@ -40,6 +41,8 @@ export type View =
 export type Mutation =
   | {
       action: "submit";
+      task_id?: string;
+      observed: Observed;
       revision: number;
       receipt_ids: string[];
       invoice_id: string | null;

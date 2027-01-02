@@ -17,6 +17,9 @@ import {
 import { reasonError } from "./disclosure";
 import { daysFor, statement, scenario } from "./reconciliation";
 import { Investigator } from "./Investigator";
+import { observed } from "./copilot";
+import { useCheckedExport } from "./useCheckedExport";
+import { CopilotPanel, decisionText, useCopilot } from "./PlanPanel";
 import type { Batch, Config, Role } from "./types";
 import {
   amount,
@@ -247,7 +250,25 @@ export function Workbench({
   const [dialog, setDialog] = useState<Action>();
   const [reason, setReason] = useState("");
   const [doc, setDoc] = useState<string>();
+  const tasks = useCopilot(b);
+  const sheet = useCheckedExport(b, day);
+  const [reveal, setReveal] = useState(0);
+  const task = tasks.history[0];
   const isLatest = day === latest;
+  const active = draft && task?.revision === b.revision;
+  const waiting = active && task.status === "waiting";
+  const assisted = active && task.status === "ready";
+  const linked = !draft && task?.submitted_revision === b.revision;
+  const proposalBusy = tasks.loading || !!tasks.error;
+  async function propose(investigation_id: string) {
+    const updated = await tasks.sync({
+      action: "propose",
+      investigation_id,
+      revision: b.revision,
+    });
+    if (!updated) throw new Error("批次状态已变化，请刷新账套后核对。");
+    setReveal((x) => x + 1);
+  }
   const editable = draft && role === "preparer" && isLatest;
   const {
     receipts,
@@ -275,6 +296,8 @@ export function Workbench({
     if (dialog === "submit")
       submit({
         action: dialog,
+        ...(assisted ? { task_id: task.id } : {}),
+        observed: observed(b.evidence_version, task),
         revision: b.revision,
         receipt_ids: selected.map((r) => r.id),
         invoice_id: bill?.id ?? null,
@@ -343,7 +366,11 @@ export function Workbench({
       ? role !== "preparer"
         ? "等待制单人提交。"
         : ready
-          ? "已预选匹配单据，请核对后提交。"
+          ? assisted
+            ? "将同时提交已确认的建议与核查说明。"
+            : waiting
+              ? "建议待确认。直接手工提交会使建议失效。"
+              : "已预选匹配单据，请核对后提交。"
           : chosen !== b.expected
             ? "已选回单与应到账相差 " + money(Math.abs(b.expected - chosen))
             : "请核对有效手续费票据。"
@@ -357,14 +384,34 @@ export function Workbench({
     <div className="workspace">
       <div className="column">
         <Summary batch={b} day={day} received={matched} setDay={changeDay} />
+        <CopilotPanel
+          batch={b}
+          role={role}
+          latest={latest}
+          day={day}
+          tasks={tasks}
+          busy={busy || !!dialog}
+          find={setDoc}
+          showLatest={() => changeDay(latest)}
+          apply={(accepted) => {
+            setReceiptIds(accepted.receipt_ids);
+            setInvoiceId(accepted.invoice_id);
+          }}
+          reveal={reveal}
+        />
         <section className="card documents">
           <div className="heading row">
             <h2>核对单据</h2>
-            <button className="link" onClick={exportSheet}>
+            <button
+              className="link"
+              disabled={sheet.busy || sheet.stale}
+              onClick={() => sheet.run(exportSheet)}
+            >
               <Download size={15} />
               导出底稿
             </button>
           </div>
+          {sheet.error && <Message warn text={sheet.error} />}
           <div className="doc-row">
             <span className="doc-icon">
               <Wallet size={17} />
@@ -487,7 +534,7 @@ export function Workbench({
                 role === "preparer" ? (
                   <button
                     className="primary"
-                    disabled={!ready || busy}
+                    disabled={!ready || busy || proposalBusy}
                     onClick={() => show("submit")}
                   >
                     <ClipboardCheck size={16} />
@@ -505,7 +552,7 @@ export function Workbench({
                     <button
                       className="primary"
                       onClick={() => show("review")}
-                      disabled={busy}
+                      disabled={busy || proposalBusy}
                     >
                       复核入账
                     </button>
@@ -533,7 +580,19 @@ export function Workbench({
       </div>
       <aside className="column">
         <Investigator
-          key={[day, b.evidence_version].join("/")}
+          role={role}
+          onDayChange={changeDay}
+          onPropose={
+            draft &&
+            role === "preparer" &&
+            !waiting &&
+            !assisted &&
+            !proposalBusy &&
+            !busy &&
+            !dialog
+              ? propose
+              : undefined
+          }
           mode={config.agent}
           day={day}
           batch={b}
@@ -696,6 +755,17 @@ export function Workbench({
               </dd>
             </div>
           </dl>
+          {dialog === "submit" && waiting && (
+            <Message warn text="本次按手工制单提交，待确认的建议将失效。" />
+          )}
+          {((dialog === "submit" && assisted) ||
+            (dialog === "review" && linked)) && (
+            <div className="cp-note">
+              <b>{decisionText(task)}</b>
+              {task.reason && <span>{task.reason}</span>}
+              <small>调查号 {task.investigation_id}</small>
+            </div>
+          )}
           {dialog === "review" && (
             <p>复核通过后将按各回单日期记账，金额由服务端重算。</p>
           )}

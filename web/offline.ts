@@ -4,6 +4,8 @@ import {
   type FilingVersion,
   type FilingChange,
 } from "./filing.ts";
+import { OfflineTasks } from "./offlineTasks.ts";
+import type { TaskAction } from "./copilot.ts";
 import raw from "./snapshots.json" with { type: "json" };
 import { sensitiveInput, reasonError } from "./disclosure.ts";
 import type {
@@ -25,6 +27,7 @@ const samples = raw as unknown as {
   answers: Record<string, Answer>;
   journals: Record<string, Voucher[]>;
 };
+const tasks = new OfflineTasks();
 const book = structuredClone(samples.seed);
 const filings = new Map<string, FilingVersion[]>();
 const runs: Investigation[] = [];
@@ -95,11 +98,13 @@ function query(text: string, batch: Batch, cutoff: string) {
     .replace(patterns.void_status, "发票");
   if (patterns.deny.test(q)) return "deny";
   if (!matchesScope(normalized, batch, cutoff)) return "scope";
+  if (patterns.relative.test(q)) return "relative";
   const excluded = (q.match(patterns.exclude) ?? []).join(" ");
   if (patterns.fee.test(excluded)) return "clarify";
   const scope = q
     .replace(patterns.exclude, "")
     .replace(/^[,。.;?!、]+|[,。.;?!、]+$/gu, "");
+  if (patterns.unresolved_exclusion.test(scope)) return "clarify";
   const report = patterns.report.test(scope);
   const invoice =
     !patterns.invoice.test(excluded) &&
@@ -118,6 +123,8 @@ function query(text: string, batch: Batch, cutoff: string) {
   return patterns.fee.test(scope) ? "fee" : "clarify";
 }
 type Payload = {
+  task_id?: string;
+  evidence_version?: string;
   username: Role;
   csv: string;
   as_of: string;
@@ -134,6 +141,10 @@ function simulate(path: string, p: Payload): unknown {
     return { role: actor, token: "offline" };
   }
   if (path === "/api/logout") return { ok: true };
+  if (path === "/api/copilot") return tasks.history();
+  if (path === "/api/feedback-snapshot")
+    return { ...tasks.feedback(actor, p.task_id), ...tasks.history() };
+  if (path === "/api/feedback") return tasks.feedback(actor, p.task_id);
   if (path === "/api/batches") return book;
   if (path === "/api/periods") {
     const filled = book.some((b) => b.id === samples.filled.id && !b.pending);
@@ -168,6 +179,7 @@ function simulate(path: string, p: Payload): unknown {
   const [, , , id, op] = path.split("/");
   const b = book.find((item) => item.id === id);
   if (!b) throw new Error("批次不存在");
+  if (op === "snapshot") return b;
   if (op === "filing") {
     const prev = filings.get(id) ?? [];
     if (!("action" in p)) return { history: prev };
@@ -184,7 +196,26 @@ function simulate(path: string, p: Payload): unknown {
     return { history };
   }
   const at_utc = new Date().toISOString();
+  if (op === "copilot") {
+    if (
+      "action" in p &&
+      tasks.change(b, actor, p as unknown as TaskAction, at_utc)
+    )
+      operations++;
+    return {
+      ...tasks.history(b),
+      audit: b.audit,
+      evidence_version: b.evidence_version,
+      revision: b.revision,
+      status: b.status,
+    };
+  }
   if (op === "ask") {
+    if (
+      p.evidence_version !== undefined &&
+      p.evidence_version !== b.evidence_version
+    )
+      throw new Error("批次单据已变更，请刷新账套后重新调查。");
     const answer =
       samples.answers[[id, p.as_of, query(p.question, b, p.as_of)].join("/")];
     if (!answer) throw new Error("请使用样例日期");
@@ -205,7 +236,9 @@ function simulate(path: string, p: Payload): unknown {
       as_of: p.as_of,
     });
     if (runs.length > 50) runs.pop();
-    return answer;
+    const investigation_id = runs[0].id;
+    tasks.remember(b, actor, p.as_of, investigation_id, answer);
+    return { ...answer, investigation_id };
   }
   let note = "离线演练";
   if (op === "reject" || op === "reverse") {
@@ -240,6 +273,7 @@ function simulate(path: string, p: Payload): unknown {
         p.receipt_ids.length === b.selected_receipts.length &&
         b.selected_receipts.every((id) => p.receipt_ids.includes(id))
       ) {
+        tasks.bind(b, p);
         b.audit.push({
           actor,
           at_utc,
@@ -260,6 +294,8 @@ function simulate(path: string, p: Payload): unknown {
       invoice !== p.invoice_id
     )
       throw new Error("请先完整核对回单和发票");
+    tasks.bind(b, p);
+    if (p.task_id) note = "关联建议 " + p.task_id;
     b.status = "submitted";
     b.revision++;
     b.selected_receipts = receipts;

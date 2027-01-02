@@ -8,7 +8,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import agent
-from lab import ledger
+from lab import copilot, ledger
 from lab.period import build_periods
 from scripts.eval_intents import compare
 
@@ -22,6 +22,7 @@ def snapshot(batch, previous=None):
     last_date = max([batch["date"], *(r["booked_on"] for r in batch["receipts"]),
                      *(i["issued_on"] for i in batch["invoices"])])
     batch["audit"][-1]["at_utc"] = last_date + "T09:00:00Z"
+    batch["evidence_version"] = copilot.evidence_version(batch)
     return batch
 
 
@@ -31,7 +32,8 @@ def export():
     template = (samples/"import.csv").read_text(encoding="utf-8")
     topup = (samples/"topup.csv").read_text(encoding="utf-8")
     questions = {"fee":"手续费怎么算", "balance":"差额", "invoice":"票税", "report":"报告",
-                 "deny":"审批", "clarify":"请问", "scope":"核对批次 RL-9999 的回单"}
+                 "deny":"审批", "clarify":"请问", "scope":"核对批次 RL-9999 的回单",
+                 "relative":"隔天到账了吗？"}
     answers, journals = {}, {}
     with closing(ledger.connect()) as db:
         ledger.seed(db)

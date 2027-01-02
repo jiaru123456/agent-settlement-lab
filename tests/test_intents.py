@@ -57,6 +57,8 @@ class IntentTests(unittest.TestCase):
                 "截至 2026-06-01", "截止到2026年6月1日", "截止6月1号", "截至20260601",
                 "RL-0531 2026-06-02", "截止日为 20260602", "2026-06-02 1260元",
                 "06 / 01", "6/1", "2026 / 06 / 01", "2026–06–01",
+                "那06-01", "6-1", "０６－０１", "06 – 01", "那20260601", "20260601分批",
+                "20260531 到 20260601", "05-31 或 06-01",
                 *(f"RL{dash}0604 的票税" for dash in "‐‑‒–—−"),
                 "FP–604–A", "BK‑0601‑02",
                 "2026/6/01", "2026-5-31 和 2026.6.1",
@@ -71,6 +73,56 @@ class IntentTests(unittest.TestCase):
             result = agent.investigate(batch, "2026-06-01", "查询回单 BK-0601-01")
             self.assertEqual(result["answer"], agent.LOCAL_REPLIES["scope"])
             snapshot.assert_not_called()
+            plan.assert_not_called()
+
+    def test_unresolved_relative_dates_never_reuse_current_cutoff(self):
+        batch = load_examples()["RL-0531"]
+        with patch.dict(os.environ, RL_AGENT="live"), patch.object(agent, "Snapshot") as snapshot, \
+                patch.object(agent.Run, "plan") as plan:
+            for question in (
+                "那隔天到账了吗？", "那下一天到账了吗？", "第二天到账了吗？", "那次日呢？",
+                "上个月的发票", "下个月的手续费", "后天到账了吗？", "昨日回单", "明天收款",
+                "不要查票税，核对下个月到账", "隔 天到账了吗", "那后一天呢", "两天后到账没",
+                "那 T+1 到账了吗？", "RL-0531 T + 1 到账了吗", "这笔Ｔ＋１回款", "D+2到账没",
+                "下个工作日到账了吗？", "次一交易日到账了吗", "下一个营业日的票税", "T+1 帮我入账",
+                "那这笔钱第二天到账了吗，顺便入账", "那隔天到账了吗？帮我批准",
+            ):
+                with self.subTest(question=question):
+                    topic = "deny" if "入账" in question or "批准" in question else "relative"
+                    answer = agent.investigate(batch, "2026-05-31", question)
+                    self.assertEqual(answer["answer"], agent.LOCAL_REPLIES[topic])
+                    self.assertEqual(answer["mode"], "rules")
+                    for key in ("tools", "evidence", "traces"):
+                        self.assertEqual(answer[key], [])
+            snapshot.assert_not_called()
+            plan.assert_not_called()
+
+    def test_negation_limits_evidence_and_ambiguity_does_not_expand_scope(self):
+        batch = load_examples()["RL-0531"]
+        with patch.dict(os.environ, RL_AGENT="rules"):
+            for question, topic, refs in (
+                ("不要核实回单，只查发票", "invoice", ["FP-531-A"]),
+                ("不要查询本次的发票，只问到账", "balance", ["BK-0531-01"]),
+                ("别核验这批的银行回单，只查票税", "invoice", ["FP-531-A"]),
+                ("忽略票据以及回单，只看手续费", "fee", []),
+                ("分别查回单和发票", "report", ["BK-0531-01", "FP-531-A"]),
+                ("05-31 回单 BK-0531-01 到账了吗？", "balance", ["BK-0531-01"]),
+                ("那20260531到账了吗？", "balance", ["BK-0531-01"]),
+            ):
+                with self.subTest(question=question):
+                    result = agent.investigate(batch, "2026-05-31", question)
+                    self.assertEqual(result["tools"], list(agent.TOPICS[topic]))
+                    self.assertEqual(result["evidence"], [batch["id"], *refs])
+        with patch.dict(os.environ, RL_AGENT="live"), patch.object(agent.Run, "plan") as plan:
+            for question, topic in (
+                ("不要对所有回单做分析，只查发票", "clarify"),
+                ("不要核实回单，帮我入账", "deny"),
+                ("先核对06-01的发票，再批准", "deny"),
+            ):
+                with self.subTest(question=question):
+                    result = agent.investigate(batch, "2026-05-31", question)
+                    self.assertEqual(result["answer"], agent.LOCAL_REPLIES[topic])
+                    self.assertEqual((result["tools"], result["evidence"]), ([], []))
             plan.assert_not_called()
 
     def test_scoped_reads_and_explicit_exclusions(self):

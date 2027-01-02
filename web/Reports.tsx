@@ -1,4 +1,6 @@
 import { useState, useEffect, useRef } from "react";
+import { useCheckedExport } from "./useCheckedExport";
+import { CopilotAudit, useCopilot } from "./PlanPanel";
 import { FilingPanel } from "./FilingPanel";
 import { TaxReview } from "./taxReview";
 import { daysFor } from "./reconciliation";
@@ -32,7 +34,11 @@ const events: Record<string, string> = {
   posted: "复核入账",
   draft: "退回修改",
   reversed: "冲正",
-  duplicate: "重复提交",
+  duplicate: "重复操作",
+  proposed: "生成建议",
+  accepted: "采纳建议",
+  modified: "修改建议",
+  declined: "拒绝建议",
   rejected: "规则拦截",
 };
 type Go = (v: View, b?: Batch, day?: string) => void;
@@ -47,7 +53,10 @@ export function Journal({
   go: Go;
   preview: boolean;
 }) {
-  function save() {
+  const tasks = useCopilot(b);
+  const file = useCheckedExport(b);
+  const blocked = tasks.loading || !!tasks.error || file.stale;
+  function save(current: Batch) {
     csv(b.id + "-凭证.csv", [
       [
         "批次",
@@ -59,7 +68,7 @@ export function Journal({
         "借方(分)",
         "贷方(分)",
       ],
-      ...b.vouchers.flatMap((v) =>
+      ...current.vouchers.flatMap((v) =>
         v.lines.map((l) => [
           b.id,
           v.id,
@@ -79,61 +88,68 @@ export function Journal({
         <div className="heading row">
           <h2>
             <FileText size={17} />
-            记账凭证 · {b.vouchers.length}
+            记账凭证 · {blocked ? "待核对" : b.vouchers.length}
           </h2>
-          <button className="link" onClick={save} disabled={!b.vouchers.length}>
+          <button
+            className="link"
+            onClick={() => file.run(save)}
+            disabled={!b.vouchers.length || blocked || file.busy}
+          >
             <Download size={15} />
             导出凭证
           </button>
         </div>
-        {!b.vouchers.length && (
+        {file.error && <Message warn text={file.error} />}
+        {tasks.error && <Message warn text={tasks.error} />}
+        {!blocked && !b.vouchers.length && (
           <div className="empty">本批次尚未入账，复核通过后生成凭证。</div>
         )}
-        {b.vouchers.map((v) => {
-          const debit = v.lines.reduce((sum, x) => sum + x.debit, 0),
-            credit = v.lines.reduce((sum, x) => sum + x.credit, 0);
-          return (
-            <article key={v.id}>
-              <div className="row">
-                <h3>
-                  {v.reversal ? "冲正" : "入账"} · {v.id}
-                </h3>
-                <small>
-                  {v.booked_on}　{v.receipt_id}
-                </small>
-              </div>
-              <div className="scroller">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>科目</th>
-                      <th>借方</th>
-                      <th>贷方</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {v.lines.map((l, i) => (
-                      <tr key={i}>
-                        <td>{l.account}</td>
-                        <td>{l.debit ? money(l.debit) : "—"}</td>
-                        <td>{l.credit ? money(l.credit) : "—"}</td>
+        {!blocked &&
+          b.vouchers.map((v) => {
+            const debit = v.lines.reduce((sum, x) => sum + x.debit, 0),
+              credit = v.lines.reduce((sum, x) => sum + x.credit, 0);
+            return (
+              <article key={v.id}>
+                <div className="row">
+                  <h3>
+                    {v.reversal ? "冲正" : "入账"} · {v.id}
+                  </h3>
+                  <small>
+                    {v.booked_on}　{v.receipt_id}
+                  </small>
+                </div>
+                <div className="scroller">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>科目</th>
+                        <th>借方</th>
+                        <th>贷方</th>
                       </tr>
-                    ))}
-                  </tbody>
-                  <tfoot>
-                    <tr>
-                      <th className={debit === credit ? "green" : "amber"}>
-                        {debit === credit ? "借贷平衡" : "需核查"}
-                      </th>
-                      <th>{money(debit)}</th>
-                      <th>{money(credit)}</th>
-                    </tr>
-                  </tfoot>
-                </table>
-              </div>
-            </article>
-          );
-        })}
+                    </thead>
+                    <tbody>
+                      {v.lines.map((l, i) => (
+                        <tr key={i}>
+                          <td>{l.account}</td>
+                          <td>{l.debit ? money(l.debit) : "—"}</td>
+                          <td>{l.credit ? money(l.credit) : "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot>
+                      <tr>
+                        <th className={debit === credit ? "green" : "amber"}>
+                          {debit === credit ? "借贷平衡" : "需核查"}
+                        </th>
+                        <th>{money(debit)}</th>
+                        <th>{money(credit)}</th>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              </article>
+            );
+          })}
         <div className="actions">
           <button onClick={() => go("reconcile")}>
             <ArrowLeft size={14} />
@@ -150,8 +166,8 @@ export function Journal({
           <small>{preview ? "样例导入为模拟时间 · UTC" : "UTC"}</small>
         </div>
         <ol>
-          {b.audit
-            .slice()
+          {tasks.audit
+            ?.slice()
             .reverse()
             .map((a, i) => (
               <li key={i}>
@@ -163,6 +179,8 @@ export function Journal({
               </li>
             ))}
         </ol>
+        {tasks.loading && <p>正在读取审计轨迹…</p>}
+        <CopilotAudit batch={b} tasks={tasks} />
       </section>
     </div>
   );
@@ -190,6 +208,7 @@ export function Tax({
   epoch: number;
 }) {
   const [diff, setDiff] = useState(false);
+  const file = useCheckedExport(batches, String(diff));
   const openBatch = (batch: Batch) =>
     go("reconcile", batch, daysFor(batch).at(-1));
   const selector = useRef<HTMLSelectElement>(null);
@@ -303,12 +322,17 @@ export function Tax({
               />
               仅差异
             </label>
-            <button className="link" onClick={save} disabled={!rows.length}>
+            <button
+              className="link"
+              onClick={() => file.run(save)}
+              disabled={!rows.length || file.busy || file.stale}
+            >
               <Download size={15} />
               导出明细
             </button>
           </div>
         </div>
+        {file.error && <Message warn text={file.error} />}
         <div className="scroller">
           <table>
             <thead>

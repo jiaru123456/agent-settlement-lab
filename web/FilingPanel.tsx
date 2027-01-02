@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Download, RefreshCw } from "lucide-react";
 import { request } from "./api";
-import { csv, detail, money, pathFor, roles } from "./shared";
+import { useCheckedExport } from "./useCheckedExport";
+import { csv, detail, money, pathFor, roles, Message } from "./shared";
 import {
   filingSource,
   filingStatus,
@@ -95,7 +96,8 @@ export function FilingPanel({
   }
   const { invoice, issue } = filingSource(batch);
   const last = history.at(-1);
-  const stale = last && !matchesSource(batch, last);
+  const file = useCheckedExport(batch, last?.receipt ?? "");
+  const stale = file.stale || (last && !matchesSource(batch, last));
   const needDraft = !last || stale || last.status === "returned";
   const reviewing = !stale && last?.status === "submitted";
   const next = reviewing ? "reviewer" : "preparer";
@@ -107,11 +109,16 @@ export function FilingPanel({
         </span>
       );
     if (busy) return <span>正在同步版本…</span>;
+    if (file.stale) return null;
     if (issue || !invoice) return <span>{issue}</span>;
     const ref = { version: last?.version ?? 0, invoice_id: invoice.id };
     if (!stale && last?.receipt)
       return (
-        <button className="primary" onClick={() => receipt(batch, last)}>
+        <button
+          className="primary"
+          disabled={file.busy}
+          onClick={() => file.run((current) => receipt(current, last))}
+        >
           <Download size={15} />
           下载模拟回执
         </button>
@@ -186,17 +193,19 @@ export function FilingPanel({
             role="status"
             className={!stale && last?.receipt ? "green" : "amber"}
           >
-            {stale
-              ? "票据已变更，旧版仅供查阅"
-              : last
-                ? "V" + last.version + " · " + filingStatus[last.status]
-                : busy
-                  ? "读取中"
-                  : error
-                    ? "读取失败"
-                    : issue
-                      ? "未生成"
-                      : "待制单"}
+            {file.stale
+              ? "请刷新版本"
+              : stale
+                ? "票据已变更，旧版仅供查阅"
+                : last
+                  ? "V" + last.version + " · " + filingStatus[last.status]
+                  : busy
+                    ? "读取中"
+                    : error
+                      ? "读取失败"
+                      : issue
+                        ? "未生成"
+                        : "待制单"}
           </span>
         </div>
         <p>
@@ -223,6 +232,7 @@ export function FilingPanel({
         {!stale && last?.receipt && (
           <strong className="green">模拟回执 · {last.receipt}</strong>
         )}
+        {file.error && <Message warn text={file.error} />}
         <div className="buttons">{controls()}</div>
         {history.length > 0 && (
           <details>

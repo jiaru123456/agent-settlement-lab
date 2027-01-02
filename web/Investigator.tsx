@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import {
   Send,
   Sparkles,
@@ -6,79 +6,182 @@ import {
   Download,
   ScanSearch,
   Route,
+  CalendarClock,
+  FilePlus2,
+  Eraser,
 } from "lucide-react";
-import type { Config, Batch, Answer } from "./types";
+import type { Config, Batch, Answer, Role } from "./types";
 import { request } from "./api";
+import { useCheckedExport } from "./useCheckedExport";
+import { investigationTopic } from "./disclosure";
 import {
-  investigationTopic,
-  sensitiveInput,
-  privacyWarning,
-} from "./disclosure";
-import { detail, Message, modes, pathFor, download, shortDay } from "./shared";
+  detail,
+  Message,
+  Modal,
+  modes,
+  pathFor,
+  download,
+  shortDay,
+} from "./shared";
+import {
+  appendTurn,
+  nextDate,
+  nextPrompt,
+  prompts,
+  proposePrompt,
+  resolveTurn,
+  summarize,
+  type Query,
+  type Turn,
+} from "./conversation";
+import { daysFor } from "./reconciliation";
+import "./conversation.css";
 
-const questions = [
-  "这笔差额怎么来的？",
-  "手续费怎么算？",
-  "发票税额和申报一致吗？",
-  "生成对账报告",
-];
+const questions = Object.values(prompts);
 const toolNames: Record<string, string> = {
   get_bill: "查询账单",
   list_receipts: "核验回单",
   check_invoice: "核对票据",
 };
-export function Investigator({
-  batch,
-  day,
-  mode,
-  find,
-}: {
+type Props = {
   batch: Batch;
+  role: Role;
   day: string;
   mode: Config["agent"];
   find: (id: string) => void;
-}) {
+  onDayChange: (day: string) => void;
+  onPropose?: (investigationId: string) => Promise<void>;
+};
+
+export function Investigator(props: Props) {
+  // Only an explicitly confirmed date transition may carry summaries forward.
+  const { batch, role, mode } = props;
+  const scope = [
+    batch.id,
+    batch.evidence_version,
+    batch.revision,
+    batch.status,
+    role,
+    mode,
+  ].join("/");
+  return <Dialogue key={scope} {...props} />;
+}
+
+function Dialogue({
+  batch,
+  role,
+  day,
+  mode,
+  find,
+  onDayChange,
+  onPropose,
+}: Props) {
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState<Answer>();
-  const [asked, setAsked] = useState("");
+  const file = useCheckedExport(
+    batch,
+    day + "/" + (answer?.investigation_id ?? ""),
+  );
+  const [history, setHistory] = useState<Turn[]>([]);
+  const [pending, setPending] = useState<Query>();
   const [loading, setLoading] = useState(false);
   const [issue, setIssue] = useState("");
-  async function ask(q: string) {
-    const question = q.trim();
-    if (loading || !question) return;
-    if (sensitiveInput(question)) {
+  const serial = useRef(0);
+  const cutoff = useRef(day);
+  const last = history.at(-1);
+  const previous = history.at(-2);
+  const canPropose =
+    role === "preparer" && batch.status === "draft" && !!onPropose;
+  const canFollow =
+    last &&
+    (last.topic === "balance" || last.topic === "report") &&
+    daysFor(batch).includes(nextDate(day));
+
+  function clear() {
+    serial.current++;
+    setAnswer(undefined);
+    setIssue("");
+    setLoading(false);
+    setQuestion("");
+    setHistory([]);
+    setPending(undefined);
+  }
+  useLayoutEffect(
+    () => () => {
+      serial.current++;
+    },
+    [],
+  );
+  useLayoutEffect(() => {
+    if (cutoff.current !== day) {
+      cutoff.current = day;
+      clear();
+    }
+  }, [day]);
+
+  function ask(text: string) {
+    if (loading || pending || !text.trim()) return;
+    const query = resolveTurn(text, batch, role, day, last);
+    setQuestion("");
+    setIssue("");
+    if ("issue" in query) {
       setAnswer(undefined);
-      setAsked("");
-      setIssue(privacyWarning);
+      setHistory([]);
+      setIssue(query.issue);
       return;
     }
+    if (query.propose && !canPropose) {
+      setIssue("请先处理已有建议，或刷新账套后重试。");
+      return;
+    }
+    if (query.day !== day) {
+      setPending(query);
+      return;
+    }
+    void execute(query);
+  }
+
+  async function execute(query: Query) {
+    const ticket = ++serial.current;
+    setPending(undefined);
     setLoading(true);
-    setIssue("");
     setAnswer(undefined);
-    setAsked(mode === "live" ? "" : question);
+    if (query.day !== day) {
+      cutoff.current = query.day;
+      onDayChange(query.day);
+    }
     try {
       const result = await request<Answer>(pathFor(batch, "ask"), {
-        as_of: day,
-        question,
+        as_of: query.day,
+        question: query.question,
         evidence_version: batch.evidence_version,
       });
-      const visible = new Set([
-        batch.id,
-        ...batch.receipts
-          .filter((r) => r.eligible && r.booked_on <= day)
-          .map((r) => r.id),
-        ...batch.invoices.filter((i) => i.issued_on <= day).map((i) => i.id),
-      ]);
-      if (result.evidence.some((id) => !visible.has(id)))
-        throw new Error("调查引用与当前单据不符，请刷新账套后重新调查。");
+      if (ticket !== serial.current) return;
+      const current = summarize(batch, role, query.day, result);
+      // A proposal is a second request. Until it validates the same evidence
+      // and draft, do not expose an interim answer or a download button.
+      if (query.propose) {
+        if (
+          !onPropose ||
+          !result.investigation_id ||
+          current?.topic !== "report"
+        )
+          throw new Error("没有取得完整的调查记录，无法生成方案。");
+        await onPropose(result.investigation_id);
+        if (ticket !== serial.current) return;
+      }
       setAnswer(result);
-      setQuestion("");
+      setHistory(current ? appendTurn(history, current) : []);
     } catch (e) {
-      setIssue(detail(e));
+      if (ticket === serial.current) {
+        setHistory([]);
+        setIssue(detail(e));
+      }
     } finally {
-      setLoading(false);
+      if (ticket === serial.current) setLoading(false);
     }
   }
+
   function report(a: Answer) {
     const text = [
       "出行结算实验室 · 结算调查记录",
@@ -112,13 +215,40 @@ export function Investigator({
           {modes[mode === "offline" ? mode : (answer?.mode ?? mode)]}
         </span>
       </div>
+      {(answer || issue) && !loading && (
+        <div className="conversation-bar">
+          <span>
+            {day} · {investigationTopic(answer?.tools ?? [])}
+          </span>
+          <button className="link" onClick={clear}>
+            <Eraser size={13} />
+            清空对话
+          </button>
+        </div>
+      )}
+      {previous && !loading && (
+        <details className="conversation-history">
+          <summary>
+            上轮 {previous.day} · {previous.summary}
+          </summary>
+          <ol>
+            {history.slice(0, -1).map((turn, i) => (
+              <li key={i}>
+                {turn.day}　{turn.summary}
+                <small>{turn.evidence.join("、")}</small>
+              </li>
+            ))}
+          </ol>
+          <small>仅保留本页最近 4 轮摘要，按当前截止日重新取证。</small>
+        </details>
+      )}
       {loading && (
         <Message text={"正在核对 " + shortDay(day) + " 及以前的证据…"} busy />
       )}
       {issue && <Message text={issue} warn />}
-      {answer && (
+      {file.error && <Message text={file.error} warn />}
+      {answer && !file.stale && (
         <div className="response" aria-live="polite">
-          {asked && <b>{asked}</b>}
           <p>{answer.answer}</p>
           {answer.warning && <Message text={answer.warning} warn />}
           <div className="evidence-chips">
@@ -156,7 +286,11 @@ export function Investigator({
               </p>
             )}
           </details>
-          <button className="link" onClick={() => report(answer)}>
+          <button
+            className="link"
+            disabled={file.busy}
+            onClick={() => file.run(() => report(answer))}
+          >
             <Download size={14} />
             保存本次调查
           </button>
@@ -164,6 +298,42 @@ export function Investigator({
       )}
       {!answer && !loading && (
         <p className="scope">按 {day} 可见单据取证，仅提供只读建议。</p>
+      )}
+      {(canFollow || canPropose) && (
+        <div className="conversation-actions">
+          {canFollow && (
+            <button disabled={loading} onClick={() => ask(nextPrompt)}>
+              <CalendarClock size={15} />
+              {nextPrompt}
+            </button>
+          )}
+          {canPropose && (
+            <button disabled={loading} onClick={() => ask(proposePrompt)}>
+              <FilePlus2 size={15} />
+              {proposePrompt}
+            </button>
+          )}
+        </div>
+      )}
+      {pending && (
+        <Modal title="确认切换截止日" close={() => setPending(undefined)}>
+          <div className="conversation-confirm">
+            <strong>
+              {batch.id}　{day} → {pending.day}
+            </strong>
+            <p>
+              {pending.propose
+                ? "将切换到最新日期，重新核对账单、回单和票据，生成待确认的建议。不会自动送审或入账。"
+                : "将同步切换工作台日期，按新截止日重新调查。上轮摘要仅供对照。"}
+            </p>
+            <div className="buttons end">
+              <button onClick={() => setPending(undefined)}>取消切换</button>
+              <button className="primary" onClick={() => void execute(pending)}>
+                确认切换并调查
+              </button>
+            </div>
+          </div>
+        </Modal>
       )}
       <div className={"questions " + (answer ? "compact" : "")}>
         {questions.map((q) => (

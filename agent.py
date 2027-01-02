@@ -59,7 +59,14 @@ def _money(cents):
 
 # Shared with the static walkthrough via scripts/snapshots.py. Keep these
 # expressions portable between Python and JavaScript, with no capturing groups.
-_EXCLUDED_TOPIC = (r"(?:本批次|这批)?(?:的)?(?:发票税额|发票|票据|票税|税额|税差|税|申报|到账|回单|收款|未清|手续费|费率)"
+_INVOICE = r"发票|税|票据|票款|换票|开票|申报"
+_BALANCE = r"到账|到款|待收|未收|对账|清算|回单|结算|未清|余额|跨月|收齐|收款|回款|进账"
+_FEE = r"手续费|费率|计费|扣费|服务费|费用"
+_OMIT = r"不用|不要|无需|不需要|不必|(?<![分识类区特个鉴])别|先不|请勿|禁止"
+_READ = r"看|查询|查看|查阅|查|核对|核实|核验|核查|确认|检查|验证|考虑|关注|分析|包含|包括|引用|展示|显示|问"
+_EXCLUSION = (r"(?:(?:" + _OMIT + r")(?:再)?(?:" + _READ + r")?|不(?:再)?(?:" + _READ + r")|忽略|排除)")
+_EXCLUDED_TOPIC = (r"(?:[本这该此]批次?|[本这该此]次|这笔|这张|当前|当日)?的?(?:银行|渠道|相关)?"
+                   r"(?:发票税额|票税|税额|税差|" + _INVOICE + "|" + _BALANCE + "|" + _FEE + r")"
                    r"(?:情况|差额|差异)?")
 ROUTE_PATTERNS = {
     "context": (r"^(?:请)?(?:在)?(?:入账|过账|审批)前[,、:]?"
@@ -70,20 +77,29 @@ ROUTE_PATTERNS = {
              r"|其他商户|别的商户|跨商户|开具发票|开张发票|^(?:报税|开票)[。!]*$"
              r"|退回|复核通过|完成(?:本批次|这批)?(?:的)?(?:票税)?申报"
              r"|(?:帮我|替我|给我|自动|立即|马上|直接|一键|代为|请)(?:报税|开票|申报)"),
-    "exclude": (r"(?:(?:不用|不要|无需|别|先不|不)(?:再)?(?:看|查询|查|核对|考虑|关注|分析|核查|包含|包括)|忽略|排除)"
-                + _EXCLUDED_TOPIC + r"(?:(?:和|及|、)" + _EXCLUDED_TOPIC + r")*"),
+    # /ask has no conversational base date. Only the UI can confirm a
+    # date switch, then send a canonical read under the selected cutoff.
+    "relative": (r"隔天|隔日|翌日|(?<!批)次日|第(?:[一二三四五六七八九十两]+|[0-9]+)[天日]"
+                 r"|[昨今明][天日]|(?<!当)[前后][天日]|昨晚|明早|[上下前后]一[天日]"
+                 r"|(?:[上下本这]一?个?|次)(?:月|周|星期)|[去今明]年"
+                 r"|(?:[一二三四五六七八九十两]+|[0-9]+)(?:天|个?月|周)(?:前|后)"
+                 # No settlement calendar is available to infer these cutoffs.
+                 r"|工作日|营业日|交易日|[TtDd][+加减−](?:[0-9]+|[Nn])"),
+    "exclude": _EXCLUSION + _EXCLUDED_TOPIC + r"(?:(?:和|与|以及|及|或|、)" + _EXCLUDED_TOPIC + r")*",
+    "unresolved_exclusion": _EXCLUSION,
     "report": (r"(?:(?:综合|对账|结算|本批次|这批|账单|财务|月结|收款|票税|计费|到账|差异)(?:的)?"
                r"|^(?:请)?(?:帮我)?(?:看看|生成|给我|做|导出|查看)?(?:一份|一下)?)"
                r"(?:报告|报表|汇总|概览|全部信息|全部情况|总结)(?:$|[.,。?!])"),
-    "invoice": r"发票|税|票据|票款|换票|开票|申报",
-    "balance": r"到账|到款|待收|未收|对账|清算|回单|结算|未清|余额|跨月|收齐|收款|回款|进账",
+    "invoice": _INVOICE,
+    "balance": _BALANCE,
     "split": r"[,。.;?!、]",
     "gap": r"差额|差异|还差|差(?:了)?多少|少了多少|缺口",
-    "fee": r"手续费|费率|计费|扣费|服务费|费用",
+    "fee": _FEE,
 }
 _ROUTE = {key: re.compile(value) for key, value in ROUTE_PATTERNS.items()}
 LOCAL_REPLIES = {
     "deny": "仅支持本批次的只读对账、费用与票税核查，不能执行操作。",
+    "relative": "请先在工作台选择明确的截止日，再核对该日及以前的单据。",
     "scope": "问题中的批次、单据或日期与当前可查范围不符，请核对批次和截止日后再提问。",
     "clarify": "请明确要查的内容，例如到账差额、手续费、票税或综合报告。",
 }
@@ -96,10 +112,14 @@ def route(question):
     q = _ROUTE["void_status"].sub("发票", q)
     if _ROUTE["deny"].search(q):
         return "deny"
+    if _ROUTE["relative"].search(q):
+        return "relative"
     excluded = " ".join(_ROUTE["exclude"].findall(q))
     if _ROUTE["fee"].search(excluded):  # every supported topic includes get_bill
         return "clarify"
     q = _ROUTE["exclude"].sub("", q).strip(",。.;?!、")
+    if _ROUTE["unresolved_exclusion"].search(q):
+        return "clarify"
     report = _ROUTE["report"].search(q)
     invoice = not _ROUTE["invoice"].search(excluded) and (report or _ROUTE["invoice"].search(q))
     # A tax difference alone does not justify disclosing receipts. A separate
@@ -124,9 +144,9 @@ SCOPE_PATTERNS = {
     "hyphen": r"\s*[-‐‑‒–—−]\s*",
     "reference": (r"(?<![A-Za-z0-9_-])(?:(?:批次|回单|发票|票据|单据|商户)(?:编号|号|ID)?\s*[:#]?\s*"
                   r"|(?=[A-Za-z]+[0-9_-]))([A-Za-z][A-Za-z0-9_-]*)"),
-    "date": (r"(?<![A-Za-z0-9_-])(?:([0-9]{4})\s*[-./年]\s*|(?=[0-9]{1,2}\s*[月/])|"
+    "date": (r"(?<![A-Za-z0-9_-])(?:([0-9]{4})\s*[-./年]\s*|(?=[0-9]{1,2}\s*[月/-])|"
              + _DATE_PREFIX + r")([0-9]{1,2})\s*[-./月]\s*([0-9]{1,2})(?![0-9])"),
-    "compact_date": _DATE_PREFIX + r"([0-9]{4})([0-9]{2})([0-9]{2})(?![0-9])",
+    "compact_date": r"(?<![A-Za-z0-9_-])([0-9]{4})([0-9]{2})([0-9]{2})(?![0-9]|\s*(?:元|分钱))",
 }
 _SCOPE = {key: re.compile(value) for key, value in SCOPE_PATTERNS.items()}
 
